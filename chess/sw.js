@@ -1,5 +1,5 @@
 // 오프라인용 캐시. 파일을 바꾸면 VERSION을 올린다.
-const VERSION = 'chess-v1';
+const VERSION = 'chess-v2';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'pieces.js', 'vendor/chess.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {

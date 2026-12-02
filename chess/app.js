@@ -15,6 +15,7 @@ const DEFAULT_SETTINGS = {
     top: { moves: true, danger: true, reasons: true, special: true },
   },
   theme: 'wood',
+  layout: 'auto',        // 'auto' | 'landscape' | 'portrait'
   sound: true,
   flipTop: true,
   coords: true,
@@ -188,7 +189,7 @@ function buildSquares() {
 }
 
 function render(anim) {
-  document.body.className = 'theme-' + settings.theme;
+  document.body.className = `theme-${settings.theme} ${layout}`;
   renderBoard(anim);
   for (const s of SEATS) renderPanel(s);
 }
@@ -310,6 +311,7 @@ function renderPanel(seat) {
   const clockHtml = game.clock.enabled ? `<div class="clock">${fmt(clockMs(c))}</div>` : '';
 
   el.innerHTML = `
+    <div class="p-main">
     <div class="p-head">
       <span class="dot ${c}"></span>
       <span class="name">${esc(nameOf(seat))}</span>
@@ -319,8 +321,11 @@ function renderPanel(seat) {
     <div class="captured">${capHtml}</div>
     <div class="status ${statusCls}">${status}</div>
     <div class="msg-area">${msgs}</div>
+    </div>
+    <div class="p-side">
     ${clockHtml}
-    <div class="actions">${actionsHtml(seat)}</div>`;
+    <div class="actions">${actionsHtml(seat)}</div>
+    </div>`;
 }
 
 function actionsHtml(seat) {
@@ -684,7 +689,7 @@ function showEndBanner() {
     if (b.dataset.act === 'new') openNewGame(seat);
     if (b.dataset.act === 'replay') { const h = load(KEY.history, []); if (h[0]) openReplay(seat, h[0]); }
   });
-  document.body.appendChild(splitEl);
+  elRoot.appendChild(splitEl);
 }
 
 function confetti() {
@@ -721,7 +726,7 @@ function showPause() {
     unlockAudio();
     game.paused = false; closeSplit(); runClock(); saveGame(); render();
   });
-  document.body.appendChild(splitEl);
+  elRoot.appendChild(splitEl);
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) pause();
@@ -760,6 +765,7 @@ function openMenu(seat) {
       <button class="btn" data-act="history">📜 지난 게임 다시보기</button>
       <button class="btn" data-act="stats">🏆 전적</button>
       <button class="btn" data-act="settings">⚙️ 설정</button>
+      <button class="btn" data-act="layout">🔄 ${layout === 'portrait' ? '가로로 바꾸기' : '세로로 바꾸기'}</button>
       <button class="btn" data-act="fullscreen">⛶ 전체화면</button>
       <button class="btn" data-act="close">닫기</button>
     </div>`, {
@@ -770,6 +776,7 @@ function openMenu(seat) {
       if (a === 'history') openHistory(seat);
       if (a === 'stats') openStats(seat);
       if (a === 'settings') openSettings(seat);
+      if (a === 'layout') { closeModal(); settings.layout = layout === 'portrait' ? 'landscape' : 'portrait'; saveSettings(); applyLayout(); }
       if (a === 'fullscreen') { closeModal(); document.documentElement.requestFullscreen?.().catch(() => {}); }
     },
   });
@@ -833,6 +840,7 @@ const HELP_ITEMS = [
   ['special', '특수 규칙 설명', '캐슬링, 앙파상, 프로모션 설명'],
 ];
 const THEMES = [['wood', '나무'], ['modern', '모던'], ['color', '알록달록']];
+const LAYOUTS = [['auto', '자동 (기기 방향대로)'], ['landscape', '가로'], ['portrait', '세로']];
 function openSettings(seat) {
   const draw = m => {
     m.querySelector('.sheet').innerHTML = `
@@ -847,6 +855,8 @@ function openSettings(seat) {
       </div>
       <h3>체스판 모양</h3>
       <div class="seg">${THEMES.map(([k, t]) => `<button class="btn ${settings.theme === k ? 'on' : ''}" data-act="theme" data-k="${k}">${t}</button>`).join('')}</div>
+      <h3>화면 방향</h3>
+      <div class="seg">${LAYOUTS.map(([k, t]) => `<button class="btn ${settings.layout === k ? 'on' : ''}" data-act="layout" data-k="${k}">${t}</button>`).join('')}</div>
       <h3>기타</h3>
       <div class="toggle-row">효과음 <button class="switch ${settings.sound ? 'on' : ''}" data-act="sound"></button></div>
       <div class="toggle-row"><span>위쪽 사람 말 뒤집어 보이기<small>마주 앉은 사람도 자기 말이 똑바로 보여요</small></span><button class="switch ${settings.flipTop ? 'on' : ''}" data-act="flip"></button></div>
@@ -864,6 +874,7 @@ function openSettings(seat) {
       const a = b.dataset.act;
       if (a === 'help') settings.help[b.dataset.seat][b.dataset.k] = !settings.help[b.dataset.seat][b.dataset.k];
       if (a === 'theme') settings.theme = b.dataset.k;
+      if (a === 'layout') { settings.layout = b.dataset.k; saveSettings(); applyLayout(); }
       if (a === 'sound') settings.sound = !settings.sound;
       if (a === 'flip') settings.flipTop = !settings.flipTop;
       if (a === 'coords') settings.coords = !settings.coords;
@@ -1061,10 +1072,34 @@ async function requestWakeLock() {
 }
 
 /* =========================================================
+ * 가로/세로 배치
+ * ======================================================= */
+const elRoot = document.getElementById('root');
+let layout = 'landscape';
+function applyLayout() {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const deviceLayout = vh > vw ? 'portrait' : 'landscape';
+  const want = settings.layout === 'auto' ? deviceLayout : settings.layout;
+  // 설치된 앱(전체화면)이면 기기 화면 방향을 고정해 본다. 안 되면 화면을 돌려서 맞춘다.
+  if (settings.layout !== 'auto') screen.orientation?.lock?.(want)?.catch(() => {});
+  else screen.orientation?.unlock?.();
+  const rotate = want !== deviceLayout;
+  const W = rotate ? vh : vw, H = rotate ? vw : vh;
+  document.documentElement.style.setProperty('--W', W + 'px');
+  document.documentElement.style.setProperty('--H', H + 'px');
+  elRoot.classList.toggle('rotated', rotate);
+  layout = want;
+  if (game) render();
+}
+window.addEventListener('resize', applyLayout);
+screen.orientation?.addEventListener?.('change', applyLayout);
+
+/* =========================================================
  * 시작
  * ======================================================= */
 document.addEventListener('contextmenu', e => e.preventDefault());
 buildSquares();
+applyLayout();
 if (!restore()) startNewGame({ whiteSeat: 'top', clock: settings.clock });
 else { render(); if (game.paused) showPause(); else if (game.result) showEndBanner(); }
 

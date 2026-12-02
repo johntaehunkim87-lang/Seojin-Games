@@ -1,5 +1,5 @@
 import { Chess } from './vendor/chess.js';
-import { pieceSVG, pieceCardSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js';
+import { pieceSVG, pieceCardSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js?v=7';
 
 /* =========================================================
  * 저장
@@ -1276,7 +1276,14 @@ if (!restore()) startNewGame({ whiteSeat: 'top', clock: settings.clock });
 else { render(); if (game.paused) showPause(); else if (game.result) showEndBanner(); }
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
+  // 새 버전이 설치되면 한 번 새로고침해서 바로 적용
+  let reloaded = false;
+  const hadController = !!navigator.serviceWorker.controller;   // 처음 방문이면 새로고침하지 않음
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloaded || !hadController) return;
+    reloaded = true; location.reload();
+  });
 }
 
 // 테스트용

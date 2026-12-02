@@ -1,5 +1,5 @@
 // 오프라인용 캐시. 파일을 바꾸면 VERSION을 올린다.
-const VERSION = 'chess-v6';
+const VERSION = 'chess-v7';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'pieces.js', 'vendor/chess.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -12,7 +12,8 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   e.respondWith(
-    fetch(e.request).then(res => {
+    // 브라우저 HTTP 캐시를 건너뛰고 항상 서버에 새 파일이 있는지 확인한다
+    fetch(e.request.url, { cache: 'no-cache' }).then(res => {
       const copy = res.clone();
       caches.open(VERSION).then(c => c.put(e.request, copy));
       return res;

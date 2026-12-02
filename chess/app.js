@@ -1,5 +1,5 @@
 import { Chess } from './vendor/chess.js';
-import { pieceSVG, pieceCardSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js?v=7';
+import { pieceSVG, pieceCardSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js?v=8';
 
 /* =========================================================
  * 저장
@@ -98,6 +98,7 @@ function startNewGame(opts) {
   sound('start');
 }
 function resetUi() {
+  elFx.innerHTML = '';
   ui.selected = null; ui.targets = [];
   ui.msgs = { bottom: [], top: [] };
   ui.confirmResign = { bottom: false, top: false };
@@ -261,6 +262,18 @@ function renderBoard(anim) {
     if (danger.has(sq)) html += '<span class="warn">!</span>';
     el.innerHTML = html;
   }
+
+  // 체크메이트: 공격한 기물 표시 + 킹까지 화살표
+  const mi = game.result?.reason === 'checkmate' ? mateInfo() : null;
+  for (const el of elSquares.children) el.classList.toggle('mater', !!mi && mi.checkers.includes(sqAt(+el.dataset.row, +el.dataset.col)));
+  const elArrows = document.getElementById('arrows');
+  elArrows.innerHTML = mi ? `<defs><marker id="ah" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="3.2" markerHeight="3.2" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#ff2d2d"/></marker></defs>` +
+    mi.checkers.map(sq => {
+      const a = posOf(sq), k = posOf(mi.king);
+      const x1 = a.col * 100 + 50, y1 = a.row * 100 + 50, x2 = k.col * 100 + 50, y2 = k.row * 100 + 50;
+      const len = Math.hypot(x2 - x1, y2 - y1), ex = x2 - (x2 - x1) / len * 34, ey = y2 - (y2 - y1) / len * 34;
+      return `<line x1="${x1}" y1="${y1}" x2="${ex}" y2="${ey}" stroke="#ff2d2d" stroke-width="16" stroke-linecap="round" opacity=".85" marker-end="url(#ah)"/>`;
+    }).join('') : '';
 
   // 말
   elPieces.innerHTML = '';
@@ -730,9 +743,29 @@ function endGame(winner, reason, loserColor) {
   save(KEY.stats, stats);
 
   render();
-  if (winner) { sound('win'); if (reason === 'checkmate') confetti(); }
+  if (reason === 'checkmate') { sound('mate'); showMateText(); setTimeout(confetti, 900); }
+  else if (winner) sound('win');
   else sound('draw');
-  setTimeout(() => showEndBanner(), reason === 'checkmate' ? 900 : 200);
+  setTimeout(() => showEndBanner(), reason === 'checkmate' ? 2600 : 200);
+}
+
+function mateInfo() {
+  const loser = chess.turn();
+  const king = findKing(loser);
+  return { king, checkers: chess.attackers(king, opp(loser)) };
+}
+function mateExplain() {
+  const { checkers } = mateInfo();
+  if (checkers.length > 1) return '두 기물이 동시에 킹을 공격하고 있어요. 킹이 도망갈 칸이 없어요!';
+  const t = chess.get(checkers[0]).type;
+  return `${PIECE_SUBJ[t]} 킹을 공격하고 있는데, 킹이 도망갈 칸도 없고 막거나 잡을 수도 없어요!`;
+}
+function showMateText() {
+  const d = document.createElement('div');
+  d.className = 'mate-text';
+  d.innerHTML = '<div class="mt top">체크메이트!</div><div class="mt">체크메이트!</div>';
+  elFx.appendChild(d);
+  setTimeout(() => d.remove(), 2600);
 }
 
 let splitEl = null;
@@ -752,7 +785,11 @@ function showEndBanner() {
     if (reason === 'resign' && winner && winner !== c) sub = '기권했어요';
     if (reason === 'resign' && winner === c) sub = `${esc(josa(nameOf(other(seat)), '이가'))} 기권했어요`;
     if (reason === 'timeout') sub = winner === c ? `${esc(nameOf(other(seat)))}의 시간이 다 됐어요` : '시간이 다 됐어요';
-    return `<div class="half ${seat}"><div class="banner">
+    if (reason === 'checkmate') {
+      big = winner === c ? '🏆 체크메이트! 이겼어요!' : '체크메이트! 아쉬워요 💪';
+      sub = `${esc(josa(nameOf(seatOf(winner)), '이가'))} 이겼어요.<br>${mateExplain()}`;
+    }
+    return `<div class="half ${seat}"><div class="banner ${reason === 'checkmate' ? 'mate' : ''}">
       <div class="big">${big}</div><div class="sub">${sub}</div>
       <div class="row">
         <button class="btn primary" data-act="new" data-seat="${seat}">새 게임</button>
@@ -1198,6 +1235,7 @@ function sound(kind) {
     case 'undo': tone(t, 880, .12, .2, 'triangle', 600); tone(t + .1, 600, .16, .2, 'triangle', 400); break;
     case 'start': bell(t, 523, .3, .18); bell(t + .12, 784, .5, .2); break;
     case 'tick': tone(t, 1500, .05, .18, 'square'); break;
+    case 'mate': clack(t, 1.4); tone(t, 110, .6, .5, 'sine', 55); [392, 523, 659, 784, 1047].forEach((f, k) => bell(t + .35 + k * .12, f, k === 4 ? 1.1 : .35, .24)); break;
     case 'win': [523, 659, 784, 1047, 784, 1047].forEach((f, k) => bell(t + k * .12, f, k === 5 ? .9 : .35, .22)); break;
     case 'lose': [523, 466, 392].forEach((f, k) => bell(t + k * .2, f, .5, .18)); break;
     case 'draw': bell(t, 659, .4, .2); bell(t + .25, 659, .6, .2); break;

@@ -344,3 +344,23 @@ body.portrait .cols { grid-template-columns: 1fr; }
 .lg-pc.l { background: var(--light); } .lg-pc.d { background: var(--dark); }
 .lg-pc .pc { width: 100%; height: 100%; }
 body.portrait .legend { grid-template-columns: 1fr; }
+
+/* ---------- 체크메이트 연출 ---------- */
+#arrows { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 6; }
+.sq.mater .hl { background: rgba(255, 200, 0, .55); box-shadow: inset 0 0 0 calc(var(--board) * .006) #ffb800; }
+.sq.check .hl { animation: blink 1s ease-in-out infinite; }
+.mate-text {
+  position: absolute; inset: 0; display: grid; grid-template-rows: 1fr 1fr; place-items: center; z-index: 9;
+  background: radial-gradient(circle, rgba(0,0,0,.45), rgba(0,0,0,0) 70%);
+  animation: mtfade 2.6s ease forwards;
+}
+.mate-text .mt {
+  font-size: calc(var(--board) * .12); font-weight: 900; color: #ffd23f; letter-spacing: 2px;
+  -webkit-text-stroke: calc(var(--board) * .004) #7a1d00; text-shadow: 0 6px 18px rgba(0,0,0,.6);
+  animation: mtpop .6s cubic-bezier(.2,1.6,.4,1);
+}
+.mate-text .mt.top { transform: rotate(180deg); }
+@keyframes mtpop { from { scale: .3; opacity: 0; } }
+@keyframes mtfade { 0%, 80% { opacity: 1; } 100% { opacity: 0; } }
+.banner.mate .big { font-size: 46px; }
+.banner.mate .sub { font-size: 20px; line-height: 1.5; }

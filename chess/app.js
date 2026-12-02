@@ -15,7 +15,8 @@ const DEFAULT_SETTINGS = {
     top: { moves: true, danger: true, reasons: true, special: true },
   },
   theme: 'wood',
-  layout: 'auto',        // 'auto' | 'landscape' | 'portrait'
+  layout: 'auto',
+  hintLimit: 3,           // 서진이(위쪽 자리) 훈수 횟수. -1 = 무제한, 0 = 끔        // 'auto' | 'landscape' | 'portrait'
   sound: true,
   flipTop: true,
   coords: true,
@@ -48,6 +49,7 @@ const ui = {
   confirmResign: { bottom: false, top: false },
   endBannerHidden: false,
   modalOpen: false,
+  hint: null,            // { text, squares, move }
 };
 
 const seatOf = c => (c === 'w' ? game.whiteSeat : other(game.whiteSeat));
@@ -74,6 +76,7 @@ function newGameState({ whiteSeat, clock }) {
     pending: null,        // { type: 'undo'|'draw', by: 'w'|'b' }
     paused: false,
     tipsShown: { w: {}, b: {} },
+    hintsUsed: 0,
     created: Date.now(),
   };
 }
@@ -199,15 +202,15 @@ function lastMove() {
   return h[h.length - 1];
 }
 
-function dangerSquares(color) {
+function dangerSquares(color, c = chess) {
   const out = new Set();
-  const board = chess.board();
+  const board = c.board();
   for (const rank of board) for (const p of rank) {
     if (!p || p.color !== color || p.type === 'k') continue;
-    const att = chess.attackers(p.square, opp(color));
+    const att = c.attackers(p.square, opp(color));
     if (!att.length) continue;
-    const def = chess.attackers(p.square, color);
-    const minAtt = Math.min(...att.map(s => PIECE_VALUE[chess.get(s).type]));
+    const def = c.attackers(p.square, color);
+    const minAtt = Math.min(...att.map(s => PIECE_VALUE[c.get(s).type]));
     if (!def.length || minAtt < PIECE_VALUE[p.type]) out.add(p.square);
   }
   return out;
@@ -233,6 +236,7 @@ function renderBoard(anim) {
     el.classList.toggle('check', sq === checkSq);
     el.classList.toggle('danger', danger.has(sq));
     el.classList.toggle('flip', danger.get(sq) === 'top');
+    el.classList.toggle('blunder', !!ui.hint && ui.hint.squares.includes(sq));
     // 좌표: 아래쪽 사람용(왼쪽 열·아래 행), 위쪽 사람용(오른쪽 열·위 행, 거꾸로)
     let html = '<div class="hl"></div>';
     if (settings.coords) {
@@ -317,7 +321,10 @@ function renderPanel(seat) {
       <span class="name">${esc(nameOf(seat))}</span>
       <button class="icon-btn" data-act="menu" aria-label="메뉴">☰</button>
     </div>
+    <div class="badges">
     <span class="turn-badge">${game.result ? (c === 'w' ? '흰 말' : '검은 말') : myTurn ? '내 차례예요' : (c === 'w' ? '흰 말' : '검은 말')}</span>
+    ${seat === HINT_SEAT && settings.hintLimit !== 0 ? `<span class="hint-badge">💡 ${settings.hintLimit < 0 ? '훈수' : `${Math.max(0, settings.hintLimit - (game.hintsUsed || 0))}/${settings.hintLimit}`}</span>` : ''}
+    </div>
     <div class="captured">${capHtml}</div>
     <div class="status ${statusCls}">${status}</div>
     <div class="msg-area">${msgs}</div>
@@ -330,6 +337,11 @@ function renderPanel(seat) {
 
 function actionsHtml(seat) {
   const c = colorOf(seat);
+  if (ui.hint && seat === HINT_SEAT && !game.result) {
+    return `<div class="note hint-note">💡 ${ui.hint.text}</div>
+      <button class="btn primary" data-act="hint-back">다시 생각</button>
+      <button class="btn" data-act="hint-go">그래도 두기</button>`;
+  }
   if (game.result) {
     return `<button class="btn primary" data-act="new">새 게임</button><button class="btn" data-act="replay-last">기보 보기</button>`;
   }
@@ -395,6 +407,8 @@ for (const seat of SEATS) {
         break;
       }
       case 'accept': acceptPending(); break;
+      case 'hint-back': ui.hint = null; render(); break;
+      case 'hint-go': { const m = ui.hint?.move; ui.hint = null; if (m) doMove(m); break; }
       case 'resign': ui.confirmResign[seat] = true; renderPanel(seat); break;
       case 'resign-no': ui.confirmResign[seat] = false; renderPanel(seat); break;
       case 'resign-yes': ui.confirmResign[seat] = false; endGame(opp(c), 'resign', c); break;
@@ -424,6 +438,7 @@ function acceptPending() {
 function onSquare(sq, el) {
   unlockAudio();
   if (!game || game.result || game.pending || game.paused || ui.modalOpen) return;
+  if (ui.hint) { ui.hint = null; ui.selected = null; ui.targets = []; render(); }
   const turn = chess.turn(), seat = seatOf(turn);
   const p = chess.get(sq);
   ui.confirmResign = { bottom: false, top: false };
@@ -433,7 +448,7 @@ function onSquare(sq, el) {
     const mv = ui.targets.filter(m => m.to === sq);
     if (mv.length) {
       if (mv.some(m => m.isPromotion())) openPromotion(ui.selected, sq, turn);
-      else doMove({ from: ui.selected, to: sq });
+      else attemptMove({ from: ui.selected, to: sq });
       return;
     }
     if (p && p.color === turn) { select(sq); return; }
@@ -476,7 +491,56 @@ function select(sq) {
   }
 }
 
+/* ---------- 훈수: 서진이가 말을 공짜로 주려고 하면 두기 전에 물어본다 ---------- */
+const HINT_SEAT = 'top';
+function hintsLeft() {
+  if (settings.hintLimit < 0) return Infinity;
+  return settings.hintLimit - (game.hintsUsed || 0);
+}
+function findBlunder(m) {
+  const color = chess.turn();
+  const before = dangerSquares(color);
+  const c = new Chess();
+  c.load(chess.fen());
+  let mv;
+  try { mv = c.move(m); } catch { return null; }
+  if (c.isCheckmate()) return null;
+  const gain = mv.captured ? PIECE_VALUE[mv.captured] : 0;
+  let worst = null;
+  for (const sq of dangerSquares(color, c)) {
+    const isMoved = sq === mv.to;
+    if (!isMoved && before.has(sq)) continue;          // 원래부터 위험했던 말은 이번 수 탓이 아님
+    const p = c.get(sq);
+    if (PIECE_VALUE[p.type] <= gain) continue;          // 잡고 잡히는 교환이면 괜찮음
+    if (!worst || PIECE_VALUE[p.type] > PIECE_VALUE[worst.type]) worst = { type: p.type, square: sq, isMoved };
+  }
+  if (!worst) return null;
+  const attackers = c.attackers(worst.square, opp(color));
+  const by = c.get(attackers[0]);
+  const text = worst.isMoved
+    ? `거기에 두면 ${PIECE_SUBJ[worst.type]} 상대 ${PIECE_NAME[by.type]}에게 공짜로 잡힐 수 있어요. 그래도 둘까요?`
+    : `그렇게 두면 다른 곳에 있는 ${PIECE_SUBJ[worst.type]} 상대 ${PIECE_NAME[by.type]}에게 공짜로 잡힐 수 있어요. 그래도 둘까요?`;
+  return { text, squares: [worst.square, ...attackers] };
+}
+function attemptMove(m) {
+  const seat = seatOf(chess.turn());
+  if (seat === HINT_SEAT && settings.hintLimit !== 0 && hintsLeft() > 0) {
+    const b = findBlunder(m);
+    if (b) {
+      game.hintsUsed = (game.hintsUsed || 0) + 1;
+      saveGame();
+      ui.hint = { ...b, move: m };
+      ui.selected = null; ui.targets = [];
+      sound('ping');
+      render();
+      return;
+    }
+  }
+  doMove(m);
+}
+
 function doMove({ from, to, promotion }) {
+  ui.hint = null;
   let mv;
   try { mv = chess.move({ from, to, promotion }); } catch { return; }
   const ck = game.clock;
@@ -766,6 +830,7 @@ function openMenu(seat) {
       <button class="btn" data-act="stats">🏆 전적</button>
       <button class="btn" data-act="settings">⚙️ 설정</button>
       <button class="btn" data-act="layout">🔄 ${layout === 'portrait' ? '가로로 바꾸기' : '세로로 바꾸기'}</button>
+      ${isInstalled() ? '' : '<button class="btn" data-act="install">📲 앱으로 설치 (전체화면)</button>'}
       <button class="btn" data-act="fullscreen">⛶ 전체화면</button>
       <button class="btn" data-act="close">닫기</button>
     </div>`, {
@@ -777,6 +842,7 @@ function openMenu(seat) {
       if (a === 'stats') openStats(seat);
       if (a === 'settings') openSettings(seat);
       if (a === 'layout') { closeModal(); settings.layout = layout === 'portrait' ? 'landscape' : 'portrait'; saveSettings(); applyLayout(); }
+      if (a === 'install') installApp(seat);
       if (a === 'fullscreen') { closeModal(); document.documentElement.requestFullscreen?.().catch(() => {}); }
     },
   });
@@ -853,6 +919,10 @@ function openSettings(seat) {
           ${HELP_ITEMS.map(([k, t, d]) => `<div class="toggle-row"><span>${t}<small>${d}</small></span><button class="switch ${settings.help[s][k] ? 'on' : ''}" data-act="help" data-seat="${s}" data-k="${k}"></button></div>`).join('')}
         </div>`).join('')}
       </div>
+      <h3>💡 ${esc(nameOf(HINT_SEAT))}에게 주는 훈수</h3>
+      <div class="toggle-row"><span>한 게임에 쓸 수 있는 횟수<small>말을 공짜로 주는 수를 두려고 하면 두기 전에 알려줘요</small></span>
+        <div class="seg">${[[0, '끔'], [1, '1'], [3, '3'], [5, '5'], [10, '10'], [-1, '무제한']].map(([v, t]) => `<button class="btn ${settings.hintLimit === v ? 'on' : ''}" data-act="hintlimit" data-v="${v}">${t}</button>`).join('')}</div>
+      </div>
       <h3>체스판 모양</h3>
       <div class="seg">${THEMES.map(([k, t]) => `<button class="btn ${settings.theme === k ? 'on' : ''}" data-act="theme" data-k="${k}">${t}</button>`).join('')}</div>
       <h3>화면 방향</h3>
@@ -874,6 +944,7 @@ function openSettings(seat) {
       const a = b.dataset.act;
       if (a === 'help') settings.help[b.dataset.seat][b.dataset.k] = !settings.help[b.dataset.seat][b.dataset.k];
       if (a === 'theme') settings.theme = b.dataset.k;
+      if (a === 'hintlimit') settings.hintLimit = +b.dataset.v;
       if (a === 'layout') { settings.layout = b.dataset.k; saveSettings(); applyLayout(); }
       if (a === 'sound') settings.sound = !settings.sound;
       if (a === 'flip') settings.flipTop = !settings.flipTop;
@@ -1010,7 +1081,7 @@ function openPromotion(from, to, color) {
     onClick(b) {
       if (b.dataset.act !== 'promo') return;
       closeModal();
-      doMove({ from, to, promotion: b.dataset.t });
+      attemptMove({ from, to, promotion: b.dataset.t });
     },
   });
 }
@@ -1069,6 +1140,37 @@ function sound(kind) {
 let wakeLock = null;
 async function requestWakeLock() {
   try { if (!wakeLock && 'wakeLock' in navigator && !document.hidden) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch { /* 지원 안 함 */ }
+}
+
+/* =========================================================
+ * 앱 설치 (PWA)
+ * ======================================================= */
+let installPrompt = null;
+const isInstalled = () => matchMedia('(display-mode: fullscreen)').matches || matchMedia('(display-mode: standalone)').matches;
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  installPrompt = e;
+  if (!isInstalled() && game && !game.moves.length)
+    setMsg('bottom', '메뉴(☰) → "앱으로 설치"를 누르면 주소창 없이 전체화면으로 쓸 수 있어요.', 'tip', '📲 앱으로 설치할 수 있어요', 12000);
+});
+window.addEventListener('appinstalled', () => { installPrompt = null; });
+async function installApp(seat) {
+  if (installPrompt) {
+    closeModal();
+    installPrompt.prompt();
+    await installPrompt.userChoice.catch(() => {});
+    installPrompt = null;
+    return;
+  }
+  openModal(seat, `
+    <h2>📲 앱으로 설치하기</h2>
+    <p style="font-size:19px;line-height:1.7">
+      1. 브라우저 오른쪽 위(또는 아래)의 <b>메뉴 ⋮ / ≡</b>를 눌러요.<br>
+      2. <b>"앱 설치"</b> 또는 <b>"홈 화면에 추가"</b>를 눌러요.<br>
+      3. 홈 화면에 생긴 <b>체스</b> 아이콘으로 열면 전체화면으로 실행돼요.
+    </p>
+    <p style="color:#8a7a90">이미 설치했다면 홈 화면의 아이콘으로 열어 주세요.</p>
+    <div class="row" style="margin-top:18px"><button class="btn primary grow" data-act="close">알겠어요</button></div>`);
 }
 
 /* =========================================================

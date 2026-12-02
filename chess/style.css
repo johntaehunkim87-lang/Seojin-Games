@@ -333,3 +333,17 @@ body.portrait .cols { grid-template-columns: 1fr; }
 .sq.blunder .hl { background: rgba(255, 60, 60, .45); animation: blink .8s ease-in-out infinite; }
 .badges { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .badges .turn-badge { align-self: auto; }
+
+/* 위에서 본 말: 검은 말은 밝은 테두리로 모양이 잘 보이게 */
+.pc-top.pc-b .body { stroke: var(--bl); }
+.pc-top.pc-b .line { stroke: var(--bl); opacity: .55; }
+.pc-top.pc-w .line { opacity: .7; }
+.piece .pc-top { filter: drop-shadow(0 0 3px rgba(0,0,0,.45)); }
+
+.legend { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 24px; }
+.lg-row { display: flex; align-items: center; gap: 10px; font-size: 20px; }
+.lg-row small { color: #8a7a90; font-size: 15px; }
+.lg-pc { width: 64px; height: 64px; border-radius: 8px; padding: 3px; flex: none; }
+.lg-pc.l { background: var(--light); } .lg-pc.d { background: var(--dark); }
+.lg-pc .pc { width: 100%; height: 100%; }
+body.portrait .legend { grid-template-columns: 1fr; }

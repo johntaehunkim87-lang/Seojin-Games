@@ -1,5 +1,5 @@
 import { Chess } from './vendor/chess.js';
-import { pieceSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js';
+import { pieceSVG, pieceTopSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js';
 
 /* =========================================================
  * 저장
@@ -19,6 +19,7 @@ const DEFAULT_SETTINGS = {
   hintLimit: 3,           // 서진이(위쪽 자리) 훈수 횟수. -1 = 무제한, 0 = 끔        // 'auto' | 'landscape' | 'portrait'
   sound: true,
   flipTop: false,
+  pieceStyle: 'top',      // 'top' 위에서 본 모양 | 'side' 옆모습
   volume: 2,              // 1 작게, 2 보통, 3 크게
   coords: true,
   clock: { enabled: false, bottom: 10, top: 20, inc: 0 },
@@ -34,6 +35,9 @@ function deepMerge(base, over) {
 let settings = deepMerge(DEFAULT_SETTINGS, load(KEY.settings, {}));
 // v2: 위쪽 말 뒤집기 기본값을 끔으로 바꿨으므로 예전 설정도 한 번 끈다
 if ((settings.v || 1) < 2) { settings.flipTop = false; settings.v = 2; localStorage.setItem(KEY.settings, JSON.stringify(settings)); }
+// v3: 마주 앉은 두 사람 모두 똑바로 보이도록 '위에서 본 말'을 기본으로
+if (settings.v < 3) { settings.pieceStyle = 'top'; settings.v = 3; localStorage.setItem(KEY.settings, JSON.stringify(settings)); }
+const boardPiece = (t, c) => (settings.pieceStyle === 'top' ? pieceTopSVG(t, c) : pieceSVG(t, c));
 const saveSettings = () => save(KEY.settings, settings);
 
 /* =========================================================
@@ -267,10 +271,10 @@ function renderBoard(anim) {
     if (!p) continue;
     const { row, col } = posOf(p.square);
     const el = document.createElement('div');
-    el.className = 'piece' + (settings.flipTop && p.color === topColor ? ' flip' : '') + (p.square === mated ? ' mated' : '');
+    el.className = 'piece' + (settings.pieceStyle === 'side' && settings.flipTop && p.color === topColor ? ' flip' : '') + (p.square === mated ? ' mated' : '');
     el.style.left = col * 12.5 + '%';
     el.style.top = row * 12.5 + '%';
-    el.innerHTML = pieceSVG(p.type, p.color);
+    el.innerHTML = boardPiece(p.type, p.color);
     elPieces.appendChild(el);
     byTo[p.square] = el;
   }
@@ -314,7 +318,7 @@ function renderPanel(seat) {
 
   const caps = capturedBy(c);
   const adv = material(c) - material(opp(c));
-  const capHtml = caps.map(t => pieceSVG(t, opp(c))).join('') + (adv > 0 ? `<span class="adv">+${adv}</span>` : '');
+  const capHtml = caps.map(t => boardPiece(t, opp(c))).join('') + (adv > 0 ? `<span class="adv">+${adv}</span>` : '');
 
   let status = '', statusCls = '';
   if (!game.result && chess.inCheck() && chess.turn() === c) { status = '체크! 킹을 지키세요'; statusCls = 'check'; }
@@ -837,6 +841,7 @@ function openMenu(seat) {
     <div class="menu-list">
       <button class="btn" data-act="new">♟ 새 게임</button>
       ${canPause ? '<button class="btn" data-act="pause">⏸ 시계 멈추기</button>' : ''}
+      <button class="btn" data-act="legend">♟ 말 모양 안내</button>
       <button class="btn" data-act="history">📜 지난 게임 다시보기</button>
       <button class="btn" data-act="stats">🏆 전적</button>
       <button class="btn" data-act="settings">⚙️ 설정</button>
@@ -850,6 +855,7 @@ function openMenu(seat) {
       if (a === 'new') openNewGame(seat);
       if (a === 'pause') { closeModal(); pause(); }
       if (a === 'history') openHistory(seat);
+      if (a === 'legend') openLegend(seat);
       if (a === 'stats') openStats(seat);
       if (a === 'settings') openSettings(seat);
       if (a === 'layout') { closeModal(); settings.layout = layout === 'portrait' ? 'landscape' : 'portrait'; saveSettings(); applyLayout(); }
@@ -944,7 +950,9 @@ function openSettings(seat) {
         <div class="seg">${[[1, '작게'], [2, '보통'], [3, '크게']].map(([v, t]) => `<button class="btn ${settings.volume === v ? 'on' : ''}" data-act="volume" data-v="${v}">${t}</button>`).join('')}
           <button class="btn" data-act="soundtest">🔊 들어보기</button></div>
       </div>
-      <div class="toggle-row"><span>위쪽 사람 말 뒤집어 보이기<small>마주 앉은 사람도 자기 말이 똑바로 보여요</small></span><button class="switch ${settings.flipTop ? 'on' : ''}" data-act="flip"></button></div>
+      <div class="toggle-row"><span>말 모양<small>위에서 본 모양은 마주 앉은 두 사람 모두 똑바로 보여요</small></span>
+        <div class="seg">${[['top', '위에서 본 모양'], ['side', '옆모습']].map(([k, t]) => `<button class="btn ${settings.pieceStyle === k ? 'on' : ''}" data-act="pstyle" data-k="${k}">${t}</button>`).join('')}</div></div>
+      ${settings.pieceStyle === 'side' ? `<div class="toggle-row"><span>위쪽 사람 말 뒤집어 보이기<small>위쪽 사람에게는 자기 말이 똑바로, 아래쪽 사람에게는 거꾸로 보여요</small></span><button class="switch ${settings.flipTop ? 'on' : ''}" data-act="flip"></button></div>` : ''}
       <div class="toggle-row"><span>칸 좌표 표시<small>a~h, 1~8</small></span><button class="switch ${settings.coords ? 'on' : ''}" data-act="coords"></button></div>
       <div class="row" style="margin-top:22px"><button class="btn primary grow" data-act="close">완료</button></div>`;
     m.querySelectorAll('.name-input').forEach(inp => inp.addEventListener('input', () => {
@@ -965,6 +973,7 @@ function openSettings(seat) {
       if (a === 'layout') { settings.layout = b.dataset.k; saveSettings(); applyLayout(); }
       if (a === 'sound') settings.sound = !settings.sound;
       if (a === 'flip') settings.flipTop = !settings.flipTop;
+      if (a === 'pstyle') settings.pieceStyle = b.dataset.k;
       if (a === 'coords') settings.coords = !settings.coords;
       saveSettings(); render(); draw(m);
     },
@@ -1039,7 +1048,7 @@ function openReplay(seat, g) {
       const p = b.get(name);
       const hl = last && (last.from === name || last.to === name) ? 'last' : '';
       const chk = b.inCheck() && p && p.type === 'k' && p.color === b.turn() ? 'check' : '';
-      sq += `<div class="sq ${(row + col) % 2 ? 'd' : 'l'} ${hl} ${chk}"><div class="hl"></div>${p ? pieceSVG(p.type, p.color) : ''}</div>`;
+      sq += `<div class="sq ${(row + col) % 2 ? 'd' : 'l'} ${hl} ${chk}"><div class="hl"></div>${p ? boardPiece(p.type, p.color) : ''}</div>`;
     }
     let list = '';
     for (let k = 0; k < sans.length; k++) {
@@ -1086,13 +1095,28 @@ function openReplay(seat, g) {
   });
 }
 
+/* ---------- 말 모양 안내 ---------- */
+function openLegend(seat) {
+  const hint = { k: '십자가', q: '왕관 구슬', r: '성벽', b: '모자의 홈', n: '말발굽', p: '작고 동그란 말' };
+  openModal(seat, `
+    <h2>♟ 말 모양 안내</h2>
+    <div class="legend">
+      ${['k', 'q', 'r', 'b', 'n', 'p'].map(t => `<div class="lg-row">
+        <div class="lg-pc l">${pieceTopSVG(t, 'w')}</div><div class="lg-pc d">${pieceTopSVG(t, 'b')}</div>
+        <div class="lg-pc l">${pieceSVG(t, 'w')}</div>
+        <div><b>${PIECE_NAME[t]}</b><br><small>${hint[t]}</small></div></div>`).join('')}
+    </div>
+    <p style="color:#8a7a90;margin:14px 0 0">왼쪽 두 개가 판 위에서 보이는 모양(위에서 본 모습), 세 번째가 옆에서 본 모습이에요.</p>
+    <div class="row" style="margin-top:18px"><button class="btn primary grow" data-act="close">닫기</button></div>`, { wide: true });
+}
+
 /* ---------- 프로모션 ---------- */
 function openPromotion(from, to, color) {
   const seat = seatOf(color);
   openModal(seat, `
     <h2>폰이 무엇으로 바뀔까요?</h2>
     <div class="promo-grid">
-      ${['q', 'r', 'b', 'n'].map(t => `<div><button data-act="promo" data-t="${t}">${pieceSVG(t, color)}</button><small style="display:block;text-align:center;font-size:18px;font-weight:700;margin-top:6px">${PIECE_NAME[t]}</small></div>`).join('')}
+      ${['q', 'r', 'b', 'n'].map(t => `<div><button data-act="promo" data-t="${t}">${boardPiece(t, color)}</button><small style="display:block;text-align:center;font-size:18px;font-weight:700;margin-top:6px">${PIECE_NAME[t]}</small></div>`).join('')}
     </div>
     <div class="row" style="margin-top:20px"><button class="btn grow" data-act="close">취소</button></div>`, {
     onClick(b) {

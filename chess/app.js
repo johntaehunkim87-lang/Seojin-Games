@@ -18,7 +18,8 @@ const DEFAULT_SETTINGS = {
   layout: 'auto',
   hintLimit: 3,           // 서진이(위쪽 자리) 훈수 횟수. -1 = 무제한, 0 = 끔        // 'auto' | 'landscape' | 'portrait'
   sound: true,
-  flipTop: true,
+  flipTop: false,
+  volume: 2,              // 1 작게, 2 보통, 3 크게
   coords: true,
   clock: { enabled: false, bottom: 10, top: 20, inc: 0 },
 };
@@ -31,6 +32,8 @@ function deepMerge(base, over) {
   return out;
 }
 let settings = deepMerge(DEFAULT_SETTINGS, load(KEY.settings, {}));
+// v2: 위쪽 말 뒤집기 기본값을 끔으로 바꿨으므로 예전 설정도 한 번 끈다
+if ((settings.v || 1) < 2) { settings.flipTop = false; settings.v = 2; localStorage.setItem(KEY.settings, JSON.stringify(settings)); }
 const saveSettings = () => save(KEY.settings, settings);
 
 /* =========================================================
@@ -133,6 +136,7 @@ function fmt(ms) {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
 }
+let lastTick = 0;
 setInterval(() => {
   if (!game || !game.clock.enabled) return;
   for (const s of SEATS) {
@@ -142,6 +146,11 @@ setInterval(() => {
     el.textContent = fmt(ms);
     el.classList.toggle('low', ms < 30000);
     el.classList.toggle('running', game.clock.running && chess.turn() === c);
+  }
+  // 남은 시간 10초부터 1초마다 째깍
+  if (game.clock.running && !game.result) {
+    const left = Math.ceil(clockMs(chess.turn()) / 1000);
+    if (left <= 10 && left > 0 && left !== lastTick) { lastTick = left; sound('tick'); }
   }
   if (game.clock.running && !game.result && clockMs(chess.turn()) <= 0) {
     const loser = chess.turn();
@@ -471,6 +480,7 @@ function select(sq) {
   ui.selected = sq;
   ui.targets = chess.moves({ square: sq, verbose: true });
   render();
+  sound('select');
   const h = helpOf(seat);
   if (!ui.targets.length && h.reasons) {
     const p = chess.get(sq);
@@ -531,7 +541,7 @@ function attemptMove(m) {
       saveGame();
       ui.hint = { ...b, move: m };
       ui.selected = null; ui.targets = [];
-      sound('ping');
+      sound('hint');
       render();
       return;
     }
@@ -564,6 +574,7 @@ function doMove({ from, to, promotion }) {
   if (chess.isCheckmate()) { /* 없음 */ }
   else if (chess.inCheck()) sound('check');
   else if (mv.isCapture()) sound('capture');
+  else if (mv.isPromotion()) sound('promote');
   else if (mv.isKingsideCastle() || mv.isQueensideCastle()) sound('castle');
   else sound('move');
 
@@ -929,6 +940,10 @@ function openSettings(seat) {
       <div class="seg">${LAYOUTS.map(([k, t]) => `<button class="btn ${settings.layout === k ? 'on' : ''}" data-act="layout" data-k="${k}">${t}</button>`).join('')}</div>
       <h3>기타</h3>
       <div class="toggle-row">효과음 <button class="switch ${settings.sound ? 'on' : ''}" data-act="sound"></button></div>
+      <div class="toggle-row">음량
+        <div class="seg">${[[1, '작게'], [2, '보통'], [3, '크게']].map(([v, t]) => `<button class="btn ${settings.volume === v ? 'on' : ''}" data-act="volume" data-v="${v}">${t}</button>`).join('')}
+          <button class="btn" data-act="soundtest">🔊 들어보기</button></div>
+      </div>
       <div class="toggle-row"><span>위쪽 사람 말 뒤집어 보이기<small>마주 앉은 사람도 자기 말이 똑바로 보여요</small></span><button class="switch ${settings.flipTop ? 'on' : ''}" data-act="flip"></button></div>
       <div class="toggle-row"><span>칸 좌표 표시<small>a~h, 1~8</small></span><button class="switch ${settings.coords ? 'on' : ''}" data-act="coords"></button></div>
       <div class="row" style="margin-top:22px"><button class="btn primary grow" data-act="close">완료</button></div>`;
@@ -945,6 +960,8 @@ function openSettings(seat) {
       if (a === 'help') settings.help[b.dataset.seat][b.dataset.k] = !settings.help[b.dataset.seat][b.dataset.k];
       if (a === 'theme') settings.theme = b.dataset.k;
       if (a === 'hintlimit') settings.hintLimit = +b.dataset.v;
+      if (a === 'volume') { settings.volume = +b.dataset.v; unlockAudio(); sound('move'); }
+      if (a === 'soundtest') { unlockAudio(); const seq = ['move', 'capture', 'check', 'win']; seq.forEach((k, n) => setTimeout(() => sound(k), n * 700)); return; }
       if (a === 'layout') { settings.layout = b.dataset.k; saveSettings(); applyLayout(); }
       if (a === 'sound') settings.sound = !settings.sound;
       if (a === 'flip') settings.flipTop = !settings.flipTop;
@@ -1097,40 +1114,69 @@ function unlockAudio() {
   } catch { /* 소리 없이 진행 */ }
   requestWakeLock();
 }
-function knock(t, vol = .6, freq = 900) {
-  const len = .07;
-  const buf = ac.createBuffer(1, Math.floor(ac.sampleRate * len), ac.sampleRate);
+let master = null;
+function out() {
+  // 음량 → 컴프레서 → 스피커. 태블릿 스피커에서도 또렷하게 들리도록 압축해서 키운다
+  if (!master) {
+    const comp = ac.createDynamicsCompressor();
+    comp.threshold.value = -18; comp.ratio.value = 4; comp.attack.value = .002; comp.release.value = .15;
+    master = ac.createGain();
+    master.connect(comp).connect(ac.destination);
+  }
+  master.gain.value = { 1: .6, 2: 1.2, 3: 2.2 }[settings.volume] ?? 1.2;
+  return master;
+}
+function noise(t, dur, { vol = .5, type = 'bandpass', freq = 1800, q = 1 } = {}) {
+  const buf = ac.createBuffer(1, Math.floor(ac.sampleRate * dur), ac.sampleRate);
   const d = buf.getChannelData(0);
-  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 4);
+  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 6);
   const src = ac.createBufferSource(); src.buffer = buf;
-  const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 1.2;
+  const f = ac.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q;
   const g = ac.createGain(); g.gain.value = vol;
-  src.connect(f).connect(g).connect(ac.destination);
+  src.connect(f).connect(g).connect(out());
   src.start(t);
 }
-function tone(t, freq, dur, vol = .15, type = 'sine') {
-  const o = ac.createOscillator(); o.type = type; o.frequency.value = freq;
+function tone(t, freq, dur, vol = .2, type = 'sine', toFreq) {
+  const o = ac.createOscillator(); o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  if (toFreq) o.frequency.exponentialRampToValueAtTime(toFreq, t + dur);
   const g = ac.createGain();
   g.gain.setValueAtTime(0, t);
-  g.gain.linearRampToValueAtTime(vol, t + .01);
+  g.gain.linearRampToValueAtTime(vol, t + .005);
   g.gain.exponentialRampToValueAtTime(.0001, t + dur);
-  o.connect(g).connect(ac.destination);
+  o.connect(g).connect(out());
   o.start(t); o.stop(t + dur + .02);
+}
+// 나무 말을 판에 내려놓는 "딱" 소리
+function clack(t, heavy = 1) {
+  noise(t, .035, { vol: .9 * heavy, freq: 2400, q: 1.5 });
+  tone(t, 1300, .03, .25 * heavy, 'triangle', 900);
+  tone(t, 220 * (heavy > 1 ? .8 : 1), .09, .55 * heavy, 'sine', 90);
+}
+function bell(t, f, dur = .5, vol = .22) {
+  tone(t, f, dur, vol, 'sine');
+  tone(t, f * 2.01, dur * .6, vol * .35, 'sine');
+  tone(t, f * 3.02, dur * .3, vol * .15, 'sine');
 }
 function sound(kind) {
   if (!settings.sound || !ac) return;
   const t = ac.currentTime + .01;
   switch (kind) {
-    case 'move': knock(t, .7, 750); break;
-    case 'capture': knock(t, .9, 600); knock(t + .06, .7, 1100); break;
-    case 'castle': knock(t, .7, 750); knock(t + .12, .6, 850); break;
-    case 'check': knock(t, .7, 750); tone(t + .05, 880, .15, .16, 'triangle'); tone(t + .2, 1175, .22, .16, 'triangle'); break;
-    case 'bad': tone(t, 200, .16, .1, 'square'); break;
-    case 'ping': tone(t, 660, .18, .12); tone(t + .15, 990, .25, .12); break;
-    case 'undo': tone(t, 700, .12, .1); tone(t + .1, 520, .18, .1); break;
-    case 'start': tone(t, 523, .15, .1); tone(t + .12, 784, .25, .1); break;
-    case 'win': [523, 659, 784, 1047].forEach((f, k) => tone(t + k * .13, f, .35, .15, 'triangle')); break;
-    case 'draw': tone(t, 523, .3, .12, 'triangle'); tone(t + .25, 523, .4, .12, 'triangle'); break;
+    case 'select': tone(t, 900, .04, .12, 'triangle', 700); break;
+    case 'move': clack(t); break;
+    case 'capture': clack(t, 1.3); clack(t + .07, .8); noise(t + .02, .12, { vol: .4, type: 'lowpass', freq: 600 }); break;
+    case 'castle': clack(t); clack(t + .14, .9); break;
+    case 'promote': clack(t); [784, 988, 1175, 1568].forEach((f, k) => bell(t + .08 + k * .07, f, .35, .14)); break;
+    case 'check': clack(t); bell(t + .06, 988, .35, .25); bell(t + .2, 1319, .5, .25); break;
+    case 'bad': tone(t, 180, .18, .3, 'triangle', 120); break;
+    case 'hint': bell(t, 659, .4, .2); bell(t + .18, 523, .5, .2); break;
+    case 'ping': bell(t, 784, .35, .2); bell(t + .15, 1175, .45, .2); break;
+    case 'undo': tone(t, 880, .12, .2, 'triangle', 600); tone(t + .1, 600, .16, .2, 'triangle', 400); break;
+    case 'start': bell(t, 523, .3, .18); bell(t + .12, 784, .5, .2); break;
+    case 'tick': tone(t, 1500, .05, .18, 'square'); break;
+    case 'win': [523, 659, 784, 1047, 784, 1047].forEach((f, k) => bell(t + k * .12, f, k === 5 ? .9 : .35, .22)); break;
+    case 'lose': [523, 466, 392].forEach((f, k) => bell(t + k * .2, f, .5, .18)); break;
+    case 'draw': bell(t, 659, .4, .2); bell(t + .25, 659, .6, .2); break;
   }
 }
 

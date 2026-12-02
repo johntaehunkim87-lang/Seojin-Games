@@ -364,3 +364,6 @@ body.portrait .legend { grid-template-columns: 1fr; }
 @keyframes mtfade { 0%, 80% { opacity: 1; } 100% { opacity: 0; } }
 .banner.mate .big { font-size: 46px; }
 .banner.mate .sub { font-size: 20px; line-height: 1.5; }
+
+/* 차례인 사람 쪽으로 회전 */
+#pieces.turning .piece .pc { transition: transform .45s cubic-bezier(.4,.1,.3,1); }

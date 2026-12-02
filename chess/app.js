@@ -1,5 +1,5 @@
 import { Chess } from './vendor/chess.js';
-import { pieceSVG, pieceCardSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js?v=8';
+import { pieceSVG, pieceCardSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js?v=9';
 
 /* =========================================================
  * 저장
@@ -19,7 +19,7 @@ const DEFAULT_SETTINGS = {
   hintLimit: 3,           // 서진이(위쪽 자리) 훈수 횟수. -1 = 무제한, 0 = 끔        // 'auto' | 'landscape' | 'portrait'
   sound: true,
   flipTop: false,
-  pieceStyle: 'card',     // 'card' 위아래 대칭(카드식) | 'side' 옆모습
+  pieceStyle: 'turn',     // 'turn' 차례인 사람 쪽으로 회전 | 'card' 위아래 대칭 | 'side' 옆모습 고정
   volume: 2,              // 1 작게, 2 보통, 3 크게
   coords: true,
   clock: { enabled: false, bottom: 10, top: 20, inc: 0 },
@@ -37,7 +37,9 @@ let settings = deepMerge(DEFAULT_SETTINGS, load(KEY.settings, {}));
 if ((settings.v || 1) < 2) { settings.flipTop = false; settings.v = 2; localStorage.setItem(KEY.settings, JSON.stringify(settings)); }
 // v4: 마주 앉은 두 사람 모두 똑바로 보이도록 카드식 대칭 기물을 기본으로
 if (settings.v < 4) { settings.pieceStyle = 'card'; settings.v = 4; localStorage.setItem(KEY.settings, JSON.stringify(settings)); }
-const boardPiece = (t, c) => (settings.pieceStyle === 'side' ? pieceSVG(t, c) : pieceCardSVG(t, c));
+// v5: 기본 기물 형태를 '차례인 사람 쪽으로 회전'으로
+if (settings.v < 5) { settings.pieceStyle = 'turn'; settings.v = 5; localStorage.setItem(KEY.settings, JSON.stringify(settings)); }
+const boardPiece = (t, c) => (settings.pieceStyle === 'card' ? pieceCardSVG(t, c) : pieceSVG(t, c));
 const saveSettings = () => save(KEY.settings, settings);
 
 /* =========================================================
@@ -276,6 +278,11 @@ function renderBoard(anim) {
     }).join('') : '';
 
   // 말
+  // 'turn' 방식: 둘 차례인 사람 쪽으로 모든 기물이 선다. 바뀌면 이동 애니메이션 뒤에 돌아간다
+  const faceTop = settings.pieceStyle === 'turn' && seatOf(chess.turn()) === 'top';
+  const prevFaceTop = ui.faceTop ?? faceTop;
+  ui.faceTop = faceTop;
+  elPieces.classList.toggle('turning', settings.pieceStyle === 'turn');
   elPieces.innerHTML = '';
   const topColor = colorOf('top');
   const mated = chess.isCheckmate() ? findKing(chess.turn()) : null;
@@ -284,7 +291,8 @@ function renderBoard(anim) {
     if (!p) continue;
     const { row, col } = posOf(p.square);
     const el = document.createElement('div');
-    el.className = 'piece' + (settings.pieceStyle === 'side' && settings.flipTop && p.color === topColor ? ' flip' : '') + (p.square === mated ? ' mated' : '');
+    const flip = settings.pieceStyle === 'turn' ? prevFaceTop : (settings.pieceStyle === 'side' && settings.flipTop && p.color === topColor);
+    el.className = 'piece' + (flip ? ' flip' : '') + (p.square === mated ? ' mated' : '');
     el.style.left = col * 12.5 + '%';
     el.style.top = row * 12.5 + '%';
     el.innerHTML = boardPiece(p.type, p.color);
@@ -305,6 +313,9 @@ function renderBoard(anim) {
       el.style.transition = '';
       el.style.transform = '';
     }
+  }
+  if (settings.pieceStyle === 'turn' && prevFaceTop !== faceTop) {
+    setTimeout(() => { for (const el of elPieces.children) el.classList.toggle('flip', faceTop); }, anim ? 260 : 30);
   }
 }
 
@@ -987,8 +998,8 @@ function openSettings(seat) {
         <div class="seg">${[[1, '작게'], [2, '보통'], [3, '크게']].map(([v, t]) => `<button class="btn ${settings.volume === v ? 'on' : ''}" data-act="volume" data-v="${v}">${t}</button>`).join('')}
           <button class="btn" data-act="soundtest">🔊 들어보기</button></div>
       </div>
-      <div class="toggle-row"><span>기물 모양<small>대칭 모양은 마주 앉은 두 사람 모두 기물이 똑바로 보여요</small></span>
-        <div class="seg">${[['card', '위아래 대칭'], ['side', '옆모습']].map(([k, t]) => `<button class="btn ${settings.pieceStyle === k ? 'on' : ''}" data-act="pstyle" data-k="${k}">${t}</button>`).join('')}</div></div>
+      <div class="toggle-row"><span>기물 형태<small>회전: 둘 차례인 사람에게 모든 기물이 똑바로 서요 · 대칭: 항상 양쪽 똑바로(작음)</small></span>
+        <div class="seg">${[['turn', '차례인 사람 쪽으로 회전'], ['card', '위아래 대칭'], ['side', '옆모습 고정']].map(([k, t]) => `<button class="btn ${settings.pieceStyle === k ? 'on' : ''}" data-act="pstyle" data-k="${k}">${t}</button>`).join('')}</div></div>
       ${settings.pieceStyle === 'side' ? `<div class="toggle-row"><span>위쪽 사람 말 뒤집어 보이기<small>위쪽 사람에게는 자기 말이 똑바로, 아래쪽 사람에게는 거꾸로 보여요</small></span><button class="switch ${settings.flipTop ? 'on' : ''}" data-act="flip"></button></div>` : ''}
       <div class="toggle-row"><span>칸 좌표 표시<small>a~h, 1~8</small></span><button class="switch ${settings.coords ? 'on' : ''}" data-act="coords"></button></div>
       <div class="row" style="margin-top:22px"><button class="btn primary grow" data-act="close">완료</button></div>`;

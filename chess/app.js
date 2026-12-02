@@ -1,5 +1,5 @@
 import { Chess } from './vendor/chess.js';
-import { pieceSVG, pieceTopSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js';
+import { pieceSVG, pieceCardSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js';
 
 /* =========================================================
  * 저장
@@ -19,7 +19,7 @@ const DEFAULT_SETTINGS = {
   hintLimit: 3,           // 서진이(위쪽 자리) 훈수 횟수. -1 = 무제한, 0 = 끔        // 'auto' | 'landscape' | 'portrait'
   sound: true,
   flipTop: false,
-  pieceStyle: 'top',      // 'top' 위에서 본 모양 | 'side' 옆모습
+  pieceStyle: 'card',     // 'card' 위아래 대칭(카드식) | 'side' 옆모습
   volume: 2,              // 1 작게, 2 보통, 3 크게
   coords: true,
   clock: { enabled: false, bottom: 10, top: 20, inc: 0 },
@@ -35,9 +35,9 @@ function deepMerge(base, over) {
 let settings = deepMerge(DEFAULT_SETTINGS, load(KEY.settings, {}));
 // v2: 위쪽 말 뒤집기 기본값을 끔으로 바꿨으므로 예전 설정도 한 번 끈다
 if ((settings.v || 1) < 2) { settings.flipTop = false; settings.v = 2; localStorage.setItem(KEY.settings, JSON.stringify(settings)); }
-// v3: 마주 앉은 두 사람 모두 똑바로 보이도록 '위에서 본 말'을 기본으로
-if (settings.v < 3) { settings.pieceStyle = 'top'; settings.v = 3; localStorage.setItem(KEY.settings, JSON.stringify(settings)); }
-const boardPiece = (t, c) => (settings.pieceStyle === 'top' ? pieceTopSVG(t, c) : pieceSVG(t, c));
+// v4: 마주 앉은 두 사람 모두 똑바로 보이도록 카드식 대칭 기물을 기본으로
+if (settings.v < 4) { settings.pieceStyle = 'card'; settings.v = 4; localStorage.setItem(KEY.settings, JSON.stringify(settings)); }
+const boardPiece = (t, c) => (settings.pieceStyle === 'side' ? pieceSVG(t, c) : pieceCardSVG(t, c));
 const saveSettings = () => save(KEY.settings, settings);
 
 /* =========================================================
@@ -841,7 +841,7 @@ function openMenu(seat) {
     <div class="menu-list">
       <button class="btn" data-act="new">♟ 새 게임</button>
       ${canPause ? '<button class="btn" data-act="pause">⏸ 시계 멈추기</button>' : ''}
-      <button class="btn" data-act="legend">♟ 말 모양 안내</button>
+      <button class="btn" data-act="legend">♟ 기물 모양 안내</button>
       <button class="btn" data-act="history">📜 지난 게임 다시보기</button>
       <button class="btn" data-act="stats">🏆 전적</button>
       <button class="btn" data-act="settings">⚙️ 설정</button>
@@ -950,8 +950,8 @@ function openSettings(seat) {
         <div class="seg">${[[1, '작게'], [2, '보통'], [3, '크게']].map(([v, t]) => `<button class="btn ${settings.volume === v ? 'on' : ''}" data-act="volume" data-v="${v}">${t}</button>`).join('')}
           <button class="btn" data-act="soundtest">🔊 들어보기</button></div>
       </div>
-      <div class="toggle-row"><span>말 모양<small>위에서 본 모양은 마주 앉은 두 사람 모두 똑바로 보여요</small></span>
-        <div class="seg">${[['top', '위에서 본 모양'], ['side', '옆모습']].map(([k, t]) => `<button class="btn ${settings.pieceStyle === k ? 'on' : ''}" data-act="pstyle" data-k="${k}">${t}</button>`).join('')}</div></div>
+      <div class="toggle-row"><span>기물 모양<small>대칭 모양은 마주 앉은 두 사람 모두 기물이 똑바로 보여요</small></span>
+        <div class="seg">${[['card', '위아래 대칭'], ['side', '옆모습']].map(([k, t]) => `<button class="btn ${settings.pieceStyle === k ? 'on' : ''}" data-act="pstyle" data-k="${k}">${t}</button>`).join('')}</div></div>
       ${settings.pieceStyle === 'side' ? `<div class="toggle-row"><span>위쪽 사람 말 뒤집어 보이기<small>위쪽 사람에게는 자기 말이 똑바로, 아래쪽 사람에게는 거꾸로 보여요</small></span><button class="switch ${settings.flipTop ? 'on' : ''}" data-act="flip"></button></div>` : ''}
       <div class="toggle-row"><span>칸 좌표 표시<small>a~h, 1~8</small></span><button class="switch ${settings.coords ? 'on' : ''}" data-act="coords"></button></div>
       <div class="row" style="margin-top:22px"><button class="btn primary grow" data-act="close">완료</button></div>`;
@@ -1097,16 +1097,16 @@ function openReplay(seat, g) {
 
 /* ---------- 말 모양 안내 ---------- */
 function openLegend(seat) {
-  const hint = { k: '십자가', q: '왕관 구슬', r: '성벽', b: '모자의 홈', n: '말발굽', p: '작고 동그란 말' };
+  const hint = { k: '머리에 십자가', q: '왕관', r: '성벽 꼭대기', b: '뾰족한 모자', n: '말 머리', p: '작고 동그란 머리' };
   openModal(seat, `
-    <h2>♟ 말 모양 안내</h2>
+    <h2>♟ 기물 모양 안내</h2>
     <div class="legend">
       ${['k', 'q', 'r', 'b', 'n', 'p'].map(t => `<div class="lg-row">
-        <div class="lg-pc l">${pieceTopSVG(t, 'w')}</div><div class="lg-pc d">${pieceTopSVG(t, 'b')}</div>
+        <div class="lg-pc l">${pieceCardSVG(t, 'w')}</div><div class="lg-pc d">${pieceCardSVG(t, 'b')}</div>
         <div class="lg-pc l">${pieceSVG(t, 'w')}</div>
         <div><b>${PIECE_NAME[t]}</b><br><small>${hint[t]}</small></div></div>`).join('')}
     </div>
-    <p style="color:#8a7a90;margin:14px 0 0">왼쪽 두 개가 판 위에서 보이는 모양(위에서 본 모습), 세 번째가 옆에서 본 모습이에요.</p>
+    <p style="color:#8a7a90;margin:14px 0 0">왼쪽 두 개가 판 위에서 보이는 모양이에요. 기물 하나를 위아래로 붙여 그려서 어느 쪽에서 봐도 똑바로 보여요.</p>
     <div class="row" style="margin-top:18px"><button class="btn primary grow" data-act="close">닫기</button></div>`, { wide: true });
 }
 

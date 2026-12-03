@@ -1,5 +1,5 @@
 import { Chess } from './vendor/chess.js';
-import { pieceSVG, pieceCardSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js?v=9';
+import { pieceSVG, pieceCardSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js?v=10';
 
 /* =========================================================
  * 저장
@@ -16,7 +16,6 @@ const DEFAULT_SETTINGS = {
   },
   theme: 'wood',
   layout: 'auto',
-  hintLimit: 3,           // 서진이(위쪽 자리) 훈수 횟수. -1 = 무제한, 0 = 끔        // 'auto' | 'landscape' | 'portrait'
   sound: true,
   flipTop: false,
   pieceStyle: 'turn',     // 'turn' 차례인 사람 쪽으로 회전 | 'card' 위아래 대칭 | 'side' 옆모습 고정
@@ -58,7 +57,6 @@ const ui = {
   confirmResign: { bottom: false, top: false },
   endBannerHidden: false,
   modalOpen: false,
-  hint: null,            // { text, squares, move }
 };
 
 const seatOf = c => (c === 'w' ? game.whiteSeat : other(game.whiteSeat));
@@ -85,7 +83,6 @@ function newGameState({ whiteSeat, clock }) {
     pending: null,        // { type: 'undo'|'draw', by: 'w'|'b' }
     paused: false,
     tipsShown: { w: {}, b: {} },
-    hintsUsed: 0,
     created: Date.now(),
   };
 }
@@ -252,7 +249,6 @@ function renderBoard(anim) {
     el.classList.toggle('check', sq === checkSq);
     el.classList.toggle('danger', danger.has(sq));
     el.classList.toggle('flip', danger.get(sq) === 'top');
-    el.classList.toggle('blunder', !!ui.hint && ui.hint.squares.includes(sq));
     // 좌표: 아래쪽 사람용(왼쪽 열·아래 행), 위쪽 사람용(오른쪽 열·위 행, 거꾸로)
     let html = '<div class="hl"></div>';
     if (settings.coords) {
@@ -360,7 +356,6 @@ function renderPanel(seat) {
     </div>
     <div class="badges">
     <span class="turn-badge">${game.result ? (c === 'w' ? '흰 말' : '검은 말') : myTurn ? '내 차례예요' : (c === 'w' ? '흰 말' : '검은 말')}</span>
-    ${seat === HINT_SEAT && settings.hintLimit !== 0 ? `<span class="hint-badge">💡 ${settings.hintLimit < 0 ? '훈수' : `${Math.max(0, settings.hintLimit - (game.hintsUsed || 0))}/${settings.hintLimit}`}</span>` : ''}
     </div>
     <div class="captured">${capHtml}</div>
     <div class="status ${statusCls}">${status}</div>
@@ -374,11 +369,6 @@ function renderPanel(seat) {
 
 function actionsHtml(seat) {
   const c = colorOf(seat);
-  if (ui.hint && seat === HINT_SEAT && !game.result) {
-    return `<div class="note hint-note">💡 ${ui.hint.text}</div>
-      <button class="btn primary" data-act="hint-back">다시 생각</button>
-      <button class="btn" data-act="hint-go">그래도 두기</button>`;
-  }
   if (game.result) {
     return `<button class="btn primary" data-act="new">새 게임</button><button class="btn" data-act="replay-last">기보 보기</button>`;
   }
@@ -444,8 +434,6 @@ for (const seat of SEATS) {
         break;
       }
       case 'accept': acceptPending(); break;
-      case 'hint-back': ui.hint = null; render(); break;
-      case 'hint-go': { const m = ui.hint?.move; ui.hint = null; if (m) doMove(m); break; }
       case 'resign': ui.confirmResign[seat] = true; renderPanel(seat); break;
       case 'resign-no': ui.confirmResign[seat] = false; renderPanel(seat); break;
       case 'resign-yes': ui.confirmResign[seat] = false; endGame(opp(c), 'resign', c); break;
@@ -475,7 +463,6 @@ function acceptPending() {
 function onSquare(sq, el) {
   unlockAudio();
   if (!game || game.result || game.pending || game.paused || ui.modalOpen) return;
-  if (ui.hint) { ui.hint = null; ui.selected = null; ui.targets = []; render(); }
   const turn = chess.turn(), seat = seatOf(turn);
   const p = chess.get(sq);
   ui.confirmResign = { bottom: false, top: false };
@@ -485,7 +472,7 @@ function onSquare(sq, el) {
     const mv = ui.targets.filter(m => m.to === sq);
     if (mv.length) {
       if (mv.some(m => m.isPromotion())) openPromotion(ui.selected, sq, turn);
-      else attemptMove({ from: ui.selected, to: sq });
+      else doMove({ from: ui.selected, to: sq });
       return;
     }
     if (p && p.color === turn) { select(sq); return; }
@@ -529,56 +516,7 @@ function select(sq) {
   }
 }
 
-/* ---------- 훈수: 서진이가 말을 공짜로 주려고 하면 두기 전에 물어본다 ---------- */
-const HINT_SEAT = 'top';
-function hintsLeft() {
-  if (settings.hintLimit < 0) return Infinity;
-  return settings.hintLimit - (game.hintsUsed || 0);
-}
-function findBlunder(m) {
-  const color = chess.turn();
-  const before = dangerSquares(color);
-  const c = new Chess();
-  c.load(chess.fen());
-  let mv;
-  try { mv = c.move(m); } catch { return null; }
-  if (c.isCheckmate()) return null;
-  const gain = mv.captured ? PIECE_VALUE[mv.captured] : 0;
-  let worst = null;
-  for (const sq of dangerSquares(color, c)) {
-    const isMoved = sq === mv.to;
-    if (!isMoved && before.has(sq)) continue;          // 원래부터 위험했던 말은 이번 수 탓이 아님
-    const p = c.get(sq);
-    if (PIECE_VALUE[p.type] <= gain) continue;          // 잡고 잡히는 교환이면 괜찮음
-    if (!worst || PIECE_VALUE[p.type] > PIECE_VALUE[worst.type]) worst = { type: p.type, square: sq, isMoved };
-  }
-  if (!worst) return null;
-  const attackers = c.attackers(worst.square, opp(color));
-  const by = c.get(attackers[0]);
-  const text = worst.isMoved
-    ? `거기에 두면 ${PIECE_SUBJ[worst.type]} 상대 ${PIECE_NAME[by.type]}에게 공짜로 잡힐 수 있어요. 그래도 둘까요?`
-    : `그렇게 두면 다른 곳에 있는 ${PIECE_SUBJ[worst.type]} 상대 ${PIECE_NAME[by.type]}에게 공짜로 잡힐 수 있어요. 그래도 둘까요?`;
-  return { text, squares: [worst.square, ...attackers] };
-}
-function attemptMove(m) {
-  const seat = seatOf(chess.turn());
-  if (seat === HINT_SEAT && settings.hintLimit !== 0 && hintsLeft() > 0) {
-    const b = findBlunder(m);
-    if (b) {
-      game.hintsUsed = (game.hintsUsed || 0) + 1;
-      saveGame();
-      ui.hint = { ...b, move: m };
-      ui.selected = null; ui.targets = [];
-      sound('hint');
-      render();
-      return;
-    }
-  }
-  doMove(m);
-}
-
 function doMove({ from, to, promotion }) {
-  ui.hint = null;
   let mv;
   try { mv = chess.move({ from, to, promotion }); } catch { return; }
   const ck = game.clock;
@@ -984,10 +922,6 @@ function openSettings(seat) {
           ${HELP_ITEMS.map(([k, t, d]) => `<div class="toggle-row"><span>${t}<small>${d}</small></span><button class="switch ${settings.help[s][k] ? 'on' : ''}" data-act="help" data-seat="${s}" data-k="${k}"></button></div>`).join('')}
         </div>`).join('')}
       </div>
-      <h3>💡 ${esc(nameOf(HINT_SEAT))}에게 주는 훈수</h3>
-      <div class="toggle-row"><span>한 게임에 쓸 수 있는 횟수<small>말을 공짜로 주는 수를 두려고 하면 두기 전에 알려줘요</small></span>
-        <div class="seg">${[[0, '끔'], [1, '1'], [3, '3'], [5, '5'], [10, '10'], [-1, '무제한']].map(([v, t]) => `<button class="btn ${settings.hintLimit === v ? 'on' : ''}" data-act="hintlimit" data-v="${v}">${t}</button>`).join('')}</div>
-      </div>
       <h3>체스판 모양</h3>
       <div class="seg">${THEMES.map(([k, t]) => `<button class="btn ${settings.theme === k ? 'on' : ''}" data-act="theme" data-k="${k}">${t}</button>`).join('')}</div>
       <h3>화면 방향</h3>
@@ -1015,7 +949,6 @@ function openSettings(seat) {
       const a = b.dataset.act;
       if (a === 'help') settings.help[b.dataset.seat][b.dataset.k] = !settings.help[b.dataset.seat][b.dataset.k];
       if (a === 'theme') settings.theme = b.dataset.k;
-      if (a === 'hintlimit') settings.hintLimit = +b.dataset.v;
       if (a === 'volume') { settings.volume = +b.dataset.v; unlockAudio(); sound('move'); }
       if (a === 'soundtest') { unlockAudio(); const seq = ['move', 'capture', 'check', 'win']; seq.forEach((k, n) => setTimeout(() => sound(k), n * 700)); return; }
       if (a === 'layout') { settings.layout = b.dataset.k; saveSettings(); applyLayout(); }
@@ -1170,7 +1103,7 @@ function openPromotion(from, to, color) {
     onClick(b) {
       if (b.dataset.act !== 'promo') return;
       closeModal();
-      attemptMove({ from, to, promotion: b.dataset.t });
+      doMove({ from, to, promotion: b.dataset.t });
     },
   });
 }
@@ -1241,7 +1174,6 @@ function sound(kind) {
     case 'promote': clack(t); [784, 988, 1175, 1568].forEach((f, k) => bell(t + .08 + k * .07, f, .35, .14)); break;
     case 'check': clack(t); bell(t + .06, 988, .35, .25); bell(t + .2, 1319, .5, .25); break;
     case 'bad': tone(t, 180, .18, .3, 'triangle', 120); break;
-    case 'hint': bell(t, 659, .4, .2); bell(t + .18, 523, .5, .2); break;
     case 'ping': bell(t, 784, .35, .2); bell(t + .15, 1175, .45, .2); break;
     case 'undo': tone(t, 880, .12, .2, 'triangle', 600); tone(t + .1, 600, .16, .2, 'triangle', 400); break;
     case 'start': bell(t, 523, .3, .18); bell(t + .12, 784, .5, .2); break;

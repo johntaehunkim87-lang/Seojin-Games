@@ -328,9 +328,6 @@ body.portrait .mini-board { width: min(calc(var(--W) * .8), calc(var(--H) * .5))
 body.portrait .cols { grid-template-columns: 1fr; }
 
 /* ---------- 훈수 ---------- */
-.hint-badge { font-size: 16px; font-weight: 800; padding: 4px 10px; border-radius: 999px; background: #ffe066; color: #3a2a00; white-space: nowrap; }
-.actions .hint-note { font-size: 17px; line-height: 1.4; text-align: left; background: #fff4c2; color: #3a2a00; border-radius: 12px; padding: 10px 12px; }
-.sq.blunder .hl { background: rgba(255, 60, 60, .45); animation: blink .8s ease-in-out infinite; }
 .badges { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .badges .turn-badge { align-self: auto; }
 

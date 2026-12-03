@@ -19,6 +19,21 @@
 2. 태블릿 Chrome/삼성 인터넷에서 `https://johntaehunkim87-lang.github.io/Seojin-Games/chess/` 열기
 3. 브라우저 메뉴 → **홈 화면에 추가** (또는 "앱 설치")
 
+### 다른 기기와 두기 (온라인)
+
+1. 두 기기 모두 같은 주소를 연다 (인터넷 연결 필요)
+2. 한 기기: 메뉴(☰) → 📡 다른 기기와 두기 → 이 기기에서 둘 사람 고르기 → **방 만들기** → 4자리 번호가 나옴
+3. 다른 기기: 메뉴(☰) → 📡 다른 기기와 두기 → **방 참가하기** → 번호 입력
+4. 각자 자기 화면에서 자기 말이 아래쪽에 보인다. 연결이 끊기면 자동으로 다시 연결한다
+5. 끝낼 때: 메뉴 → 📡 온라인 대국 정보 / 끝내기 (혼자 두던 게임으로 돌아감)
+
+기기끼리 직접 연결(WebRTC)하고, 서로 찾는 데만 PeerJS 무료 공용 서버(0.peerjs.com)를 쓴다.
+로컬 시험: `npx peer --port 9000 -H 127.0.0.1` 후 `http://localhost:8000/chess/?peer=127.0.0.1:9000`
+
+### 자동 업데이트
+
+설치한 앱은 켤 때, 다시 화면에 돌아올 때, 켜 둔 동안 10분마다 새 버전을 확인하고, 있으면 스스로 새로고침한다(게임은 저장되어 그대로 이어짐).
+
 ### 로컬에서 실행
 
 ```bash
@@ -29,9 +44,10 @@ python3 -m http.server 8000
 
 ### 고칠 때
 
-`chess/sw.js`의 `VERSION`을 올려야 설치된 앱이 새 파일을 받는다 (인터넷이 연결되어 있으면 자동으로 새 파일을 먼저 받음).
+`chess/sw.js`의 `VERSION`, `app.js`의 `APP_VERSION`, `index.html`·`app.js`의 `?v=` 숫자를 같이 올린다. `VERSION`이 바뀌어야 설치된 앱이 자동 업데이트된다.
 
 ### 사용한 오픈소스
 
 - [chess.js](https://github.com/jhlywa/chess.js) 1.4.0 — BSD-2-Clause (`chess/vendor/chess.js.LICENSE`)
+- [PeerJS](https://github.com/peers/peerjs) 1.5.5 — MIT (`chess/vendor/peerjs.LICENSE`)
 - 말 그림은 직접 그린 SVG (`chess/pieces.js`)

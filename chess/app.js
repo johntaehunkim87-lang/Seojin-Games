@@ -1,10 +1,16 @@
 import { Chess } from './vendor/chess.js';
-import { pieceSVG, pieceCardSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js?v=10';
+import { pieceSVG, pieceCardSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js?v=11';
+import { Link, loadPeerLib, newRoomCode } from './online.js?v=11';
+
+const APP_VERSION = 11;   // sw.js VERSION과 같이 올린다
 
 /* =========================================================
  * 저장
  * ======================================================= */
-const KEY = { settings: 'sjchess.settings', game: 'sjchess.game', history: 'sjchess.history', stats: 'sjchess.stats' };
+const KEY = {
+  settings: 'sjchess.settings', game: 'sjchess.game', history: 'sjchess.history', stats: 'sjchess.stats',
+  online: 'sjchess.online', onlineGame: 'sjchess.onlineGame',
+};
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* 저장 공간 부족 등 */ } };
 
@@ -38,7 +44,8 @@ if ((settings.v || 1) < 2) { settings.flipTop = false; settings.v = 2; localStor
 if (settings.v < 4) { settings.pieceStyle = 'card'; settings.v = 4; localStorage.setItem(KEY.settings, JSON.stringify(settings)); }
 // v5: 기본 기물 형태를 '차례인 사람 쪽으로 회전'으로
 if (settings.v < 5) { settings.pieceStyle = 'turn'; settings.v = 5; localStorage.setItem(KEY.settings, JSON.stringify(settings)); }
-const boardPiece = (t, c) => (settings.pieceStyle === 'card' ? pieceCardSVG(t, c) : pieceSVG(t, c));
+// 온라인 대국 중이면 각자 자기 화면을 보므로 기물을 늘 똑바로 세운다
+const boardPiece = (t, c) => (!online && settings.pieceStyle === 'card' ? pieceCardSVG(t, c) : pieceSVG(t, c));
 const saveSettings = () => save(KEY.settings, settings);
 
 /* =========================================================
@@ -50,6 +57,13 @@ const opp = c => (c === 'w' ? 'b' : 'w');
 
 let chess = new Chess();
 let game = null;          // 저장되는 게임 상태
+
+// 온라인 대국: 각자 자기 기기에서 둔다. 이 기기 사람은 항상 아래쪽(bottom), 상대는 위쪽(top)
+// { role: 'host'|'guest', code, me: 'bottom'|'top'(설정의 아빠/아들 중 누구), peerName, fresh }
+let online = load(KEY.online, null);
+let link = null;
+let netStatus = 'off';
+const saveOnline = () => save(KEY.online, online);
 const ui = {
   selected: null,
   targets: [],
@@ -61,10 +75,14 @@ const ui = {
 
 const seatOf = c => (c === 'w' ? game.whiteSeat : other(game.whiteSeat));
 const colorOf = s => (s === game.whiteSeat ? 'w' : 'b');
-const nameOf = s => settings.names[s] || (s === 'bottom' ? '아래쪽' : '위쪽');
-const helpOf = s => settings.help[s];
+const nameOf = s => online
+  ? (s === 'bottom' ? settings.names[online.me] : online.peerName || '상대')
+  : settings.names[s] || (s === 'bottom' ? '아래쪽' : '위쪽');
+const NO_HELP = { moves: false, danger: false, reasons: false, special: false };
+// 온라인이면 상대의 도움 표시는 상대 기기에서만 보인다
+const helpOf = s => (online ? (s === 'bottom' ? settings.help[online.me] : NO_HELP) : settings.help[s]);
 
-function newGameState({ whiteSeat, clock }) {
+function newGameState({ whiteSeat, clock, created }) {
   return {
     moves: [],
     whiteSeat,
@@ -83,12 +101,13 @@ function newGameState({ whiteSeat, clock }) {
     pending: null,        // { type: 'undo'|'draw', by: 'w'|'b' }
     paused: false,
     tipsShown: { w: {}, b: {} },
-    created: Date.now(),
+    created: created ?? Date.now(),
   };
 }
-const saveGame = () => save(KEY.game, game);
+const saveGame = () => save(online ? KEY.onlineGame : KEY.game, game);
 
 function startNewGame(opts) {
+  closeModal();
   game = newGameState(opts);
   chess = new Chess();
   resetUi();
@@ -106,7 +125,7 @@ function resetUi() {
 }
 
 function restore() {
-  const g = load(KEY.game, null);
+  const g = load(online ? KEY.onlineGame : KEY.game, null);
   if (!g || !Array.isArray(g.moves)) return false;
   const c = new Chess();
   try { for (const m of g.moves) c.move(m); } catch { return false; }
@@ -205,7 +224,7 @@ function buildSquares() {
 }
 
 function render(anim) {
-  document.body.className = `theme-${settings.theme} ${layout}`;
+  document.body.className = `theme-${settings.theme} ${layout}${online ? ' online' : ''}`;
   renderBoard(anim);
   for (const s of SEATS) renderPanel(s);
 }
@@ -275,10 +294,10 @@ function renderBoard(anim) {
 
   // 말
   // 'turn' 방식: 둘 차례인 사람 쪽으로 모든 기물이 선다. 바뀌면 이동 애니메이션 뒤에 돌아간다
-  const faceTop = settings.pieceStyle === 'turn' && seatOf(chess.turn()) === 'top';
+  const faceTop = !online && settings.pieceStyle === 'turn' && seatOf(chess.turn()) === 'top';
   const prevFaceTop = ui.faceTop ?? faceTop;
   ui.faceTop = faceTop;
-  elPieces.classList.toggle('turning', settings.pieceStyle === 'turn');
+  elPieces.classList.toggle('turning', !online && settings.pieceStyle === 'turn');
   elPieces.innerHTML = '';
   const topColor = colorOf('top');
   const mated = chess.isCheckmate() ? findKing(chess.turn()) : null;
@@ -287,7 +306,7 @@ function renderBoard(anim) {
     if (!p) continue;
     const { row, col } = posOf(p.square);
     const el = document.createElement('div');
-    const flip = settings.pieceStyle === 'turn' ? prevFaceTop : (settings.pieceStyle === 'side' && settings.flipTop && p.color === topColor);
+    const flip = online ? false : settings.pieceStyle === 'turn' ? prevFaceTop : (settings.pieceStyle === 'side' && settings.flipTop && p.color === topColor);
     el.className = 'piece' + (flip ? ' flip' : '') + (p.square === mated ? ' mated' : '');
     el.style.left = col * 12.5 + '%';
     el.style.top = row * 12.5 + '%';
@@ -310,7 +329,7 @@ function renderBoard(anim) {
       el.style.transform = '';
     }
   }
-  if (settings.pieceStyle === 'turn' && prevFaceTop !== faceTop) {
+  if (!online && settings.pieceStyle === 'turn' && prevFaceTop !== faceTop) {
     setTimeout(() => { for (const el of elPieces.children) el.classList.toggle('flip', faceTop); }, anim ? 260 : 30);
   }
 }
@@ -355,7 +374,8 @@ function renderPanel(seat) {
       <button class="icon-btn" data-act="menu" aria-label="메뉴">☰</button>
     </div>
     <div class="badges">
-    <span class="turn-badge">${game.result ? (c === 'w' ? '흰 말' : '검은 말') : myTurn ? '내 차례예요' : (c === 'w' ? '흰 말' : '검은 말')}</span>
+    <span class="turn-badge">${game.result ? (c === 'w' ? '흰 말' : '검은 말') : myTurn ? (online && seat === 'top' ? (netStatus === 'connected' ? '두는 중…' : '상대 차례') : '내 차례예요') : (c === 'w' ? '흰 말' : '검은 말')}</span>
+    ${online && seat === 'top' ? netBadge() : ''}
     </div>
     <div class="captured">${capHtml}</div>
     <div class="status ${statusCls}">${status}</div>
@@ -369,6 +389,12 @@ function renderPanel(seat) {
 
 function actionsHtml(seat) {
   const c = colorOf(seat);
+  if (online && seat === 'top') {
+    // 상대 자리: 버튼 없이 상태만. 상대는 자기 기기에서 누른다
+    const p = game.pending;
+    if (!game.result && p && p.by === c) return `<div class="note">${p.type === 'undo' ? '무르기' : '무승부'} 요청을 보냈어요</div>`;
+    return '';
+  }
   if (game.result) {
     return `<button class="btn primary" data-act="new">새 게임</button><button class="btn" data-act="replay-last">기보 보기</button>`;
   }
@@ -401,6 +427,7 @@ function josa(word, pair) {
 const esc = s => String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 
 function setMsg(seat, text, kind = 'info', title = '', ms = 7000) {
+  if (online && seat === 'top') return;     // 상대에게 보낼 말은 상대 기기에서 따로 뜬다
   const m = { text, kind, title, id: Math.random() };
   ui.msgs[seat] = [...ui.msgs[seat].slice(-1), m];
   renderPanel(seat);
@@ -418,9 +445,19 @@ for (const seat of SEATS) {
   document.getElementById('panel-' + seat).addEventListener('click', e => {
     const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
     unlockAudio();
+    const act = b.dataset.act;
+    if (act === 'menu') { openMenu(seat); return; }
+    if (online && seat === 'top') return;
+    if (online && SYNC_ACTS.includes(act) && netStatus !== 'connected') { warnOffline(); return; }
+    panelAct(seat, act);
+    if (online && SYNC_ACTS.includes(act)) netSend({ t: 'act', a: act });
+  });
+}
+// 온라인일 때 상대 기기에도 똑같이 일어나야 하는 버튼
+const SYNC_ACTS = ['undo', 'draw', 'cancel-req', 'decline', 'accept', 'resign-yes'];
+function panelAct(seat, act) {
     const c = colorOf(seat);
-    switch (b.dataset.act) {
-      case 'menu': openMenu(seat); break;
+    switch (act) {
       case 'undo':
         game.pending = { type: 'undo', by: c }; stopClock(); saveGame(); render();
         sound('ping'); break;
@@ -428,19 +465,19 @@ for (const seat of SEATS) {
         game.pending = { type: 'draw', by: c }; stopClock(); saveGame(); render();
         sound('ping'); break;
       case 'cancel-req': case 'decline': {
-        const declined = b.dataset.act === 'decline' ? game.pending : null;
+        const declined = act === 'decline' ? game.pending : null;
+        if (!game.pending) break;
         game.pending = null; runClock(); saveGame(); render();
         if (declined) setMsg(other(seat), `${esc(josa(nameOf(seat), '이가'))} ${declined.type === 'undo' ? '무르기' : '무승부'}를 거절했어요.`, 'info', '', 4000);
         break;
       }
-      case 'accept': acceptPending(); break;
+      case 'accept': if (game.pending) acceptPending(); break;
       case 'resign': ui.confirmResign[seat] = true; renderPanel(seat); break;
       case 'resign-no': ui.confirmResign[seat] = false; renderPanel(seat); break;
       case 'resign-yes': ui.confirmResign[seat] = false; endGame(opp(c), 'resign', c); break;
       case 'new': openNewGame(seat); break;
       case 'replay-last': { const h = load(KEY.history, []); if (h[0]) openReplay(seat, h[0]); break; }
     }
-  });
 }
 
 function acceptPending() {
@@ -463,6 +500,10 @@ function acceptPending() {
 function onSquare(sq, el) {
   unlockAudio();
   if (!game || game.result || game.pending || game.paused || ui.modalOpen) return;
+  if (online) {
+    if (chess.turn() !== colorOf('bottom')) { setMsg('bottom', `지금은 ${esc(nameOf('top'))} 차례예요. 기다려 주세요.`, 'info', '', 2500); return; }
+    if (netStatus !== 'connected') { warnOffline(); return; }
+  }
   const turn = chess.turn(), seat = seatOf(turn);
   const p = chess.get(sq);
   ui.confirmResign = { bottom: false, top: false };
@@ -516,9 +557,10 @@ function select(sq) {
   }
 }
 
-function doMove({ from, to, promotion }) {
+// remote: 상대 기기에서 온 수 (ms: 상대 기기에서 계산한 남은 시간)
+function doMove({ from, to, promotion }, remote = false, ms = null) {
   let mv;
-  try { mv = chess.move({ from, to, promotion }); } catch { return; }
+  try { mv = chess.move({ from, to, promotion }); } catch { if (remote) netSend({ t: 'resync' }); return; }
   const ck = game.clock;
   if (ck.enabled) {
     if (ck.started) {
@@ -530,7 +572,10 @@ function doMove({ from, to, promotion }) {
       ck.started = true; ck.running = true; ck.last = Date.now();
     }
   }
+  if (ms && ck.enabled) { ck.ms = { ...ms }; ck.last = Date.now(); }
   game.moves.push({ from: mv.from, to: mv.to, promotion: mv.promotion });
+  if (online && !remote) netSend({ t: 'move', m: { from: mv.from, to: mv.to, promotion: mv.promotion }, n: game.moves.length, ms: ck.ms });
+  if (remote) closeModal();
   ui.selected = null; ui.targets = [];
   ui.msgs = { bottom: [], top: [] };
   saveGame();
@@ -776,9 +821,18 @@ function confetti() {
 /* =========================================================
  * 일시정지 (앱을 벗어나면 시계 멈춤)
  * ======================================================= */
-function pause() {
-  if (!game || game.result || !game.clock.running) return;
-  stopClock(); game.paused = true; saveGame(); showPause();
+function pause(remote = false, ms = null) {
+  if (!game || game.result || game.paused) return;
+  if (!game.clock.running && !remote) return;
+  stopClock();
+  if (ms) game.clock.ms = { ...ms };
+  game.paused = true; saveGame(); showPause();
+  if (online && !remote) netSend({ t: 'pause', ms: game.clock.ms });
+}
+function resume(remote = false) {
+  if (!game.paused) return;
+  game.paused = false; closeSplit(); runClock(); saveGame(); render();
+  if (online && !remote) netSend({ t: 'resume' });
 }
 function showPause() {
   closeSplit();
@@ -789,7 +843,8 @@ function showPause() {
   splitEl.addEventListener('click', e => {
     if (!e.target.closest('[data-act="resume"]')) return;
     unlockAudio();
-    game.paused = false; closeSplit(); runClock(); saveGame(); render();
+    if (online && netStatus !== 'connected') { warnOffline(); return; }
+    resume();
   });
   elRoot.appendChild(splitEl);
 }
@@ -805,7 +860,7 @@ const elModals = document.getElementById('modals');
 function openModal(seat, html, { wide = false, onClick, onMount } = {}) {
   closeModal();
   const m = document.createElement('div');
-  m.className = 'modal' + (seat === 'top' ? ' rot' : '');
+  m.className = 'modal' + (seat === 'top' && !online ? ' rot' : '');
   m.innerHTML = `<div class="sheet ${wide ? 'wide' : ''}">${html}</div>`;
   m.addEventListener('click', e => {
     if (e.target === m) { closeModal(); return; }
@@ -826,6 +881,7 @@ function openMenu(seat) {
     <h2>메뉴</h2>
     <div class="menu-list">
       <button class="btn" data-act="new">♟ 새 게임</button>
+      ${online ? '<button class="btn" data-act="online">📡 온라인 대국 정보 / 끝내기</button>' : '<button class="btn" data-act="online">📡 다른 기기와 두기</button>'}
       ${canPause ? '<button class="btn" data-act="pause">⏸ 시계 멈추기</button>' : ''}
       <button class="btn" data-act="legend">♟ 기물 모양 안내</button>
       <button class="btn" data-act="history">📜 지난 게임 다시보기</button>
@@ -839,6 +895,7 @@ function openMenu(seat) {
     onClick(b) {
       const a = b.dataset.act;
       if (a === 'new') openNewGame(seat);
+      if (a === 'online') openOnline(seat);
       if (a === 'pause') { closeModal(); pause(); }
       if (a === 'history') openHistory(seat);
       if (a === 'legend') openLegend(seat);
@@ -891,9 +948,11 @@ function openNewGame(seat) {
       if (a === 'min') ck[b.dataset.seat] = step(MIN_STEPS, ck[b.dataset.seat], +b.dataset.d);
       if (a === 'inc') ck.inc = step(INC_STEPS, ck.inc, +b.dataset.d);
       if (a === 'start') {
+        if (online && netStatus !== 'connected') { warnOffline(); return; }
         settings.clock = ck; saveSettings();
         closeModal();
         startNewGame({ whiteSeat, clock: ck });
+        if (online) netSend({ t: 'new', whiteSeat: other(whiteSeat), created: game.created, clock: { enabled: ck.enabled, inc: ck.inc, bottom: ck.top, top: ck.bottom } });
         return;
       }
       draw(m);
@@ -1248,24 +1307,264 @@ window.addEventListener('resize', applyLayout);
 screen.orientation?.addEventListener?.('change', applyLayout);
 
 /* =========================================================
+ * 온라인 대국 (다른 기기와 두기)
+ * ======================================================= */
+const NET_TEXT = {
+  connecting: '⏳ 연결 준비 중…', waiting: '⏳ 상대를 기다리는 중', connected: '🟢 연결됨',
+  lost: '🔴 연결 끊김 · 다시 연결 중…', off: '',
+};
+function netBadge() {
+  const t = NET_TEXT[netStatus] ?? '';
+  const code = netStatus === 'waiting' && online ? ` (방 번호 ${online.code})` : '';
+  return t ? `<span class="net-badge ${netStatus}">${t}${code}</span>` : '';
+}
+function warnOffline() {
+  setMsg('bottom', '상대 기기와 연결이 끊겨 있어요. 다시 연결되면 할 수 있어요.', 'warn', '', 3500);
+}
+function netSend(m) { return link ? link.send(m) : false; }
+
+// 상대에게 보낼 게임: 상대 기기에서는 자리가 반대
+const forPeer = g => ({ ...structuredClone(g), whiteSeat: other(g.whiteSeat) });
+// a가 b보다 나중 상태인지: 1 / 같음 0 / -1
+function compareGames(a, b) {
+  if (!b) return 1; if (!a) return -1;
+  if (a.created !== b.created) return a.created > b.created ? 1 : -1;
+  if (a.moves.length !== b.moves.length) return a.moves.length > b.moves.length ? 1 : -1;
+  return (a.result ? 1 : 0) - (b.result ? 1 : 0);
+}
+function adoptGame(g) {
+  const c = new Chess();
+  try { for (const m of g.moves) c.move(m); } catch { return; }
+  const wasResult = !!game?.result;
+  game = g; chess = c;
+  game.tipsShown ??= { w: {}, b: {} };
+  if (game.clock.running) game.clock.last = Date.now();
+  resetUi(); closeModal();
+  saveGame(); render();
+  if (game.paused) showPause();
+  else if (game.result && !wasResult) showEndBanner();
+}
+
+function onNetStatus(s) {
+  const prev = netStatus;
+  netStatus = s;
+  if (s === 'taken') {               // 방 번호가 겹치면 다른 번호로
+    online.code = newRoomCode(); saveOnline();
+    link.close(); link = makeLink(); link.host(online.code, true);
+    redrawOnlineModal(); return;
+  }
+  if (s === 'notfound') {
+    onlineJoinError = `${online.code}번 방을 찾을 수 없어요. 번호를 확인해 주세요.`;
+    stopOnline(false); redrawOnlineModal(); return;
+  }
+  if (s === 'connected') {
+    netSend({ t: 'hello', v: APP_VERSION, name: settings.names[online.me], me: online.me, game: forPeer(game) });
+    if (online.role === 'guest') online.joined = true;
+    saveOnline();
+  }
+  if (s === 'lost' && prev === 'connected') {
+    if (game?.clock.running) pause(true);     // 끊겨 있는 동안 시계는 멈춘다
+    sound('bad');
+  }
+  if (game) renderPanel('top');
+  redrawOnlineModal();
+}
+
+function onNetMessage(m) {
+  if (!m || typeof m !== 'object') return;
+  switch (m.t) {
+    case 'hello': {
+      online.peerName = String(m.name || '상대').slice(0, 10);
+      if (m.v !== APP_VERSION) setMsg('bottom', '두 기기의 앱 버전이 달라요. 두 기기 모두 앱을 닫았다가 다시 열어 주세요.', 'warn', '버전이 달라요', 12000);
+      if (online.role === 'host') {
+        if (online.fresh) {
+          // 새 방: 아들 자리 사람이 흰 말(먼저)
+          online.fresh = false;
+          const whiteSeat = online.me === 'top' ? 'bottom' : 'top';
+          startNewGame({ whiteSeat, clock: settings.clock });
+          netSend({ t: 'sync', game: forPeer(game) });
+        } else if (compareGames(m.game, game) > 0) {
+          adoptGame(m.game);     // 보낸 쪽에서 이미 이 기기 기준으로 바꿔서 보냈다
+        } else {
+          netSend({ t: 'sync', game: forPeer(game) });
+        }
+      }
+      saveOnline(); render();
+      setTimeout(announceConnected, 500);
+      break;
+    }
+    case 'sync': {
+      if (compareGames(m.game, game) >= 0) adoptGame(m.game);
+      break;
+    }
+    case 'resync': netSend({ t: 'sync', game: forPeer(game) }); break;
+    case 'move':
+      if (m.n !== game.moves.length + 1) { netSend({ t: 'resync' }); break; }
+      doMove(m.m, true, m.ms);
+      break;
+    case 'act':
+      if (SYNC_ACTS.includes(m.a)) panelAct('top', m.a);
+      break;
+    case 'new':
+      startNewGame({ whiteSeat: m.whiteSeat, clock: m.clock, created: m.created });
+      break;
+    case 'pause': pause(true, m.ms); break;
+    case 'resume': resume(true); break;
+    case 'bye':
+      stopOnline(false);
+      setMsg('bottom', '상대가 온라인 대국을 끝냈어요. 이 기기 혼자 두는 게임으로 돌아왔어요.', 'info', '', 8000);
+      break;
+  }
+}
+
+function makeLink() { return new Link({ onStatus: onNetStatus, onMessage: onNetMessage }); }
+
+async function startOnline() {
+  try { await loadPeerLib(); } catch {
+    onlineJoinError = '연결 프로그램을 불러오지 못했어요. 인터넷 연결을 확인해 주세요.';
+    stopOnline(false); redrawOnlineModal(); return;
+  }
+  if (!online) return;
+  link?.close();
+  link = makeLink();
+  if (online.role === 'host') link.host(online.code, !!online.fresh);
+  else link.join(online.code, !online.joined);
+}
+
+// 온라인 시작: 지금 혼자 두던 게임은 저장해 두고, 온라인 게임으로 바꾼다
+function beginOnline(role, me, code) {
+  if (game) save(KEY.game, game);
+  online = { role, me, code, fresh: role === 'host', joined: false, peerName: '' };
+  saveOnline();
+  localStorage.removeItem(KEY.onlineGame);
+  game = newGameState({ whiteSeat: me === 'top' ? 'bottom' : 'top', clock: { enabled: false }, created: 0 });
+  chess = new Chess();
+  resetUi(); saveGame(); render();
+  startOnline();
+}
+// 온라인 끝: 혼자 두던 게임으로 돌아간다
+function stopOnline(tell) {
+  if (tell) netSend({ t: 'bye' });
+  const l = link; link = null;
+  if (l) setTimeout(() => l.close(), tell ? 300 : 0);
+  online = null; netStatus = 'off';
+  localStorage.removeItem(KEY.online);
+  if (!restore()) { game = newGameState({ whiteSeat: 'top', clock: settings.clock }); chess = new Chess(); }
+  resetUi(); render();
+  if (game.paused) showPause();
+}
+
+let onlineModal = null, onlineStep = 'pick', onlineMe = 'bottom', onlineDigits = '', onlineJoinError = '';
+function redrawOnlineModal() { if (onlineModal && onlineModal.isConnected) drawOnline(onlineModal); }
+function announceConnected() {
+  if (!online || netStatus !== 'connected') return;
+  if (onlineModal && onlineModal.isConnected) closeModal();
+  onlineModal = null;
+  setMsg('bottom', `${esc(josa(online.peerName, '과와'))} 연결됐어요! 각자 자기 기기에서 두면 돼요.`, 'tip', '📡 연결됨', 6000);
+  sound('ping');
+}
+function drawOnline(m) {
+  const sheet = m.querySelector('.sheet');
+  if (online) {
+    const waiting = netStatus !== 'connected';
+    sheet.innerHTML = `
+      <h2>📡 다른 기기와 두기</h2>
+      ${online.role === 'host' && (online.fresh || waiting) ? `
+        <p class="online-lead">다른 기기에서 이 주소를 열고<br><b>메뉴(☰) → 📡 다른 기기와 두기 → 방 참가하기</b>를 누른 뒤<br>이 번호를 입력하세요.</p>
+        <div class="room-code">${online.code}</div>` : ''}
+      ${online.role === 'guest' ? `<p class="online-lead">${online.code}번 방</p>` : ''}
+      <div class="online-status">${netBadge() || '⏳ 연결 준비 중…'}${netStatus === 'connected' && online.peerName ? ` — ${esc(online.peerName)}` : ''}</div>
+      <p class="online-note">이 기기: <b>${esc(settings.names[online.me])}</b></p>
+      <div class="row" style="margin-top:20px">
+        <button class="btn danger grow" data-act="leave">${online.fresh ? '취소' : '온라인 대국 끝내기'}</button>
+        <button class="btn primary grow" data-act="close">닫기</button>
+      </div>`;
+    return;
+  }
+  if (onlineStep === 'join') {
+    sheet.innerHTML = `
+      <h2>방 참가하기</h2>
+      <p class="online-lead">방을 만든 기기에 나온 번호 4자리를 눌러 주세요.</p>
+      <div class="room-code input">${(onlineDigits + '____').slice(0, 4).split('').join(' ')}</div>
+      ${onlineJoinError ? `<div class="warn-text">${onlineJoinError}</div>` : ''}
+      <div class="keypad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button class="btn" data-act="digit" data-d="${n}">${n}</button>`).join('')}
+        <button class="btn" data-act="back">⌫</button><button class="btn" data-act="digit" data-d="0">0</button>
+        <button class="btn primary" data-act="go" ${onlineDigits.length === 4 ? '' : 'disabled'}>연결</button></div>
+      <div class="row" style="margin-top:16px"><button class="btn grow" data-act="pick">← 뒤로</button></div>`;
+    return;
+  }
+  sheet.innerHTML = `
+    <h2>📡 다른 기기와 두기</h2>
+    <p class="online-lead">각자 자기 태블릿·폰으로 둘 수 있어요. 두 기기 모두 인터넷이 연결되어 있어야 해요.</p>
+    <h3>이 기기에서 둘 사람</h3>
+    <div class="seg">${SEATS.map(s => `<button class="btn ${onlineMe === s ? 'on' : ''}" data-act="me" data-seat="${s}">${esc(settings.names[s])}</button>`).join('')}</div>
+    ${onlineJoinError ? `<div class="warn-text">${onlineJoinError}</div>` : ''}
+    <div class="row" style="margin-top:22px">
+      <button class="btn primary grow" data-act="host">방 만들기</button>
+      <button class="btn primary grow" data-act="join">방 참가하기</button>
+    </div>
+    <p class="online-note">한 기기에서 방을 만들고, 다른 기기에서 그 번호로 참가해요. 지금 이 기기에서 두던 게임은 저장해 두었다가 온라인을 끝내면 다시 이어서 둘 수 있어요.</p>
+    <div class="row" style="margin-top:12px"><button class="btn grow" data-act="close">닫기</button></div>`;
+}
+function openOnline(seat) {
+  onlineStep = 'pick'; onlineDigits = ''; onlineJoinError = '';
+  onlineModal = openModal(seat, '', {
+    onMount: drawOnline,
+    onClick(b, m) {
+      const a = b.dataset.act;
+      if (a === 'me') onlineMe = b.dataset.seat;
+      if (a === 'host') { onlineJoinError = ''; beginOnline('host', onlineMe, newRoomCode()); }
+      if (a === 'join') { onlineStep = 'join'; onlineDigits = ''; onlineJoinError = ''; }
+      if (a === 'pick') { onlineStep = 'pick'; onlineJoinError = ''; }
+      if (a === 'digit' && onlineDigits.length < 4) onlineDigits += b.dataset.d;
+      if (a === 'back') onlineDigits = onlineDigits.slice(0, -1);
+      if (a === 'go' && onlineDigits.length === 4) { onlineJoinError = ''; beginOnline('guest', onlineMe, onlineDigits); }
+      if (a === 'leave') { stopOnline(true); onlineStep = 'pick'; }
+      if (b.isConnected || a !== 'leave') drawOnline(m);
+    },
+  });
+}
+
+/* =========================================================
  * 시작
  * ======================================================= */
 document.addEventListener('contextmenu', e => e.preventDefault());
 buildSquares();
 applyLayout();
-if (!restore()) startNewGame({ whiteSeat: 'top', clock: settings.clock });
-else { render(); if (game.paused) showPause(); else if (game.result) showEndBanner(); }
+if (online && !online.code) { online = null; localStorage.removeItem(KEY.online); }
+if (!restore()) {
+  if (online) { game = newGameState({ whiteSeat: online.me === 'top' ? 'bottom' : 'top', clock: { enabled: false }, created: 0 }); chess = new Chess(); render(); }
+  else startNewGame({ whiteSeat: 'top', clock: settings.clock });
+} else { render(); if (game.paused) showPause(); else if (game.result) showEndBanner(); }
+if (online) { netStatus = 'connecting'; render(); startOnline(); }
+if (sessionStorage.getItem('sjchess.updated')) {
+  sessionStorage.removeItem('sjchess.updated');
+  setMsg('bottom', '새 버전으로 업데이트했어요.', 'tip', '✨ 업데이트', 5000);
+}
 
+/* ---------- 자동 업데이트 ----------
+ * 서버에 새 버전(sw.js의 VERSION이 바뀐 것)이 올라오면 앱이 스스로 받아서 새로고침한다.
+ * 앱을 켤 때, 다시 화면에 돌아올 때, 켜 둔 동안 10분마다 확인한다.
+ * 게임은 저장되어 있으므로 새로고침해도 그대로 이어진다. */
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
-  // 새 버전이 설치되면 한 번 새로고침해서 바로 적용
-  let reloaded = false;
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    const check = () => { if (navigator.onLine !== false) reg.update().catch(() => {}); };
+    check();
+    setInterval(check, 10 * 60 * 1000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+  }).catch(() => {});
+  let reloading = false;
   const hadController = !!navigator.serviceWorker.controller;   // 처음 방문이면 새로고침하지 않음
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (reloaded || !hadController) return;
-    reloaded = true; location.reload();
-  });
+  const applyUpdate = () => {
+    if (reloading) return;
+    // 창이 열려 있거나(프로모션 고르는 중 등) 말을 고르는 중이면 잠시 뒤에
+    if (!document.hidden && (ui.modalOpen || ui.selected)) { setTimeout(applyUpdate, 3000); return; }
+    reloading = true;
+    sessionStorage.setItem('sjchess.updated', '1');
+    location.reload();
+  };
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) applyUpdate(); });
 }
 
 // 테스트용
-window.__chess = { get chess() { return chess; }, get game() { return game; }, doMove, startNewGame };
+window.__chess = { get chess() { return chess; }, get game() { return game; }, get online() { return online; }, get net() { return netStatus; }, doMove, startNewGame };

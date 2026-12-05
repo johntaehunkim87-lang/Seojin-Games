@@ -8,24 +8,14 @@
   <title>아빠와 아들 체스</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="style.css?v=11">
+  <link rel="stylesheet" href="style.css?v=12">
 </head>
 <body class="theme-wood">
   <div id="root">
-  <main id="app">
-    <section class="panel seat-bottom" id="panel-bottom"></section>
-    <div id="board-wrap">
-      <div id="board">
-        <div id="squares"></div>
-        <div id="pieces"></div>
-        <svg id="arrows" viewBox="0 0 800 800" preserveAspectRatio="none"></svg>
-        <div id="board-fx"></div>
-      </div>
-    </div>
-    <section class="panel seat-top" id="panel-top"></section>
-  </main>
-  <div id="modals"></div>
+    <!-- 왼쪽 절반: 아래쪽에 앉은 사람의 판, 오른쪽 절반: 위쪽에 앉은 사람의 판(180° 돌림). app.js가 채운다 -->
+    <main id="app"></main>
+    <div id="modals"></div>
   </div>
-  <script type="module" src="app.js?v=11"></script>
+  <script type="module" src="app.js?v=12"></script>
 </body>
 </html>

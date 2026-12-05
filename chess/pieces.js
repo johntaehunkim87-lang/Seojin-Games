@@ -47,14 +47,6 @@ export function pieceSVG(type, color) {
   return `<svg class="pc pc-${color}" viewBox="0 0 100 100" aria-hidden="true">${SHAPES[type]}</svg>`;
 }
 
-// 카드식 대칭 기물: 옆모습 기물 두 개를 받침끼리 붙여 위아래로 놓는다(트럼프 카드의 킹처럼).
-// 180° 돌려도 같은 그림이라 마주 앉은 두 사람 모두 기물이 똑바로 보인다.
-export function pieceCardSVG(type, color) {
-  const half = `<g transform="translate(50 50) scale(.72 .56) translate(-50 -91)">${SHAPES[type]}</g>`;
-  return `<svg class="pc pc-card pc-${color}" viewBox="0 0 100 100" aria-hidden="true">
-    ${half}<g transform="rotate(180 50 50)">${half}</g></svg>`;
-}
-
 export const PIECE_NAME = { k: '킹', q: '퀸', r: '룩', b: '비숍', n: '나이트', p: '폰' };
 // 받침 여부에 맞춘 조사: 킹은 / 나이트는
 export const PIECE_TOPIC = { k: '킹은', q: '퀸은', r: '룩은', b: '비숍은', n: '나이트는', p: '폰은' };

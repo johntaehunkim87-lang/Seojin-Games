@@ -1,6 +1,6 @@
 // 오프라인용 캐시. 파일을 바꾸면 VERSION을 올린다.
-const VERSION = 'chess-v14';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'pieces.js', 'vendor/chess.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
+const VERSION = 'chess-v15';
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'pieces.js', 'engine.js', 'vendor/chess.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

@@ -1,5 +1,6 @@
 import { Chess, Move } from './vendor/chess.js';
-import { pieceSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js?v=14';
+import { bestMove } from './engine.js?v=15';
+import { pieceSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js?v=15';
 
 /* =========================================================
  * 저장
@@ -19,6 +20,7 @@ const DEFAULT_SETTINGS = {
   sound: true,
   volume: 2,              // 1 작게, 2 보통, 3 크게
   coords: true,
+  hints: { bottom: 0, top: 5 },   // 한 판에 쓸 수 있는 힌트 횟수
   clock: { enabled: false, bottom: 10, top: 20, inc: 0 },
 };
 function deepMerge(base, over) {
@@ -37,6 +39,8 @@ if ((settings.v || 1) < 6) {
   settings.v = 6;
   save(KEY.settings, settings);
 }
+// v7: 서진이 자리의 '잡힐 위험 표시'를 끈다(경고 대신 힌트 5번)
+if (settings.v < 7) { settings.help.top.danger = false; settings.v = 7; save(KEY.settings, settings); }
 if (!THEMES.some(([k]) => k === settings.theme)) settings.theme = 'wood';
 const saveSettings = () => save(KEY.settings, settings);
 
@@ -57,6 +61,7 @@ const ui = {
   msgs: { bottom: [], top: [] },
   confirmResign: { bottom: false, top: false },
   modalOpen: false,
+  hint: null,            // { seat, from, to }
 };
 
 const seatOf = c => (c === 'w' ? game.whiteSeat : other(game.whiteSeat));
@@ -83,6 +88,7 @@ function newGameState({ whiteSeat, clock }) {
     pending: null,        // { type: 'undo'|'draw', by: 'w'|'b' }
     paused: false,
     tipsShown: { w: {}, b: {} },
+    hintsUsed: { bottom: 0, top: 0 },
     created: Date.now(),
   };
 }
@@ -120,7 +126,7 @@ function startNewGame(opts) {
 }
 function resetUi() {
   for (const s of SEATS) view[s].fx.innerHTML = '';
-  ui.selected = null; ui.targets = [];
+  ui.selected = null; ui.targets = []; ui.hint = null;
   ui.msgs = { bottom: [], top: [] };
   ui.confirmResign = { bottom: false, top: false };
   clearOverlays();
@@ -133,6 +139,7 @@ function restore() {
   for (const m of g.moves) if (!playMove(c, m)) return false;
   game = g; chess = c;
   game.tipsShown ??= { w: {}, b: {} };
+  game.hintsUsed ??= { bottom: 0, top: 0 };
   if (game.clock.running) { game.clock.running = false; game.paused = true; }
   return true;
 }
@@ -274,6 +281,7 @@ function renderBoard(seat, anim) {
   const checkSqs = game.result ? (chess.inCheck() ? [findKing(chess.turn())] : []) : attackedKings();
   const danger = !game.result && help.danger ? dangerSquares(colorOf(seat)) : new Set();
   const mi = game.result?.reason === 'checkmate' ? mateInfo() : null;
+  const hint = ui.hint?.seat === seat ? ui.hint : null;
 
   for (const el of v.squares.children) {
     const row = +el.dataset.row, col = +el.dataset.col;
@@ -286,6 +294,7 @@ function renderBoard(seat, anim) {
     if (checkSqs.includes(sq)) cls += ' check';
     if (danger.has(sq)) cls += ' danger';
     if (mi?.checkers.includes(sq)) cls += ' mater';
+    if (hint && (hint.from === sq || hint.to === sq)) cls += ' hint';
     el.className = cls;
     let html = '<div class="hl"></div>';
     if (settings.coords) {
@@ -296,14 +305,16 @@ function renderBoard(seat, anim) {
     el.innerHTML = html;
   }
 
-  // 체크메이트: 공격한 기물에서 킹까지 화살표
-  v.arrows.innerHTML = mi ? `<defs><marker id="ah-${seat}" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="3.2" markerHeight="3.2" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#ff2d2d"/></marker></defs>` +
-    mi.checkers.map(sq => {
-      const a = posOf(seat, sq), k = posOf(seat, mi.king);
-      const x1 = a.col * 100 + 50, y1 = a.row * 100 + 50, x2 = k.col * 100 + 50, y2 = k.row * 100 + 50;
-      const len = Math.hypot(x2 - x1, y2 - y1), ex = x2 - (x2 - x1) / len * 34, ey = y2 - (y2 - y1) / len * 34;
-      return `<line x1="${x1}" y1="${y1}" x2="${ex}" y2="${ey}" stroke="#ff2d2d" stroke-width="16" stroke-linecap="round" opacity=".85" marker-end="url(#ah-${seat})"/>`;
-    }).join('') : '';
+  // 화살표: 체크메이트(빨강, 공격한 기물 → 킹), 힌트(초록)
+  const arrow = (from, to, color, id) => {
+    const a = posOf(seat, from), k = posOf(seat, to);
+    const x1 = a.col * 100 + 50, y1 = a.row * 100 + 50, x2 = k.col * 100 + 50, y2 = k.row * 100 + 50;
+    const len = Math.hypot(x2 - x1, y2 - y1), ex = x2 - (x2 - x1) / len * 34, ey = y2 - (y2 - y1) / len * 34;
+    return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="3.2" markerHeight="3.2" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="${color}"/></marker></defs>
+      <line x1="${x1}" y1="${y1}" x2="${ex}" y2="${ey}" stroke="${color}" stroke-width="16" stroke-linecap="round" opacity=".85" marker-end="url(#${id})"/>`;
+  };
+  v.arrows.innerHTML = (mi ? mi.checkers.map((sq, i) => arrow(sq, mi.king, '#ff2d2d', `am-${seat}-${i}`)).join('') : '')
+    + (hint ? arrow(hint.from, hint.to, '#1fb84a', `ah-${seat}`) : '');
 
   // 말: 늘 똑바로
   v.pieces.innerHTML = '';
@@ -363,7 +374,7 @@ function renderPanel(seat) {
   const adv = material(c) - material(opp(c));
   const capHtml = caps.map(t => pieceSVG(t, opp(c))).join('') + (adv > 0 ? `<span class="adv">+${adv}</span>` : '');
   const kingHit = !game.result && attackedKings().includes(findKing(c));
-  const check = !kingHit ? '' : chess.turn() === c ? '<div class="status check">체크! 킹을 지키세요</div>' : '<div class="status check">킹이 위험해요!</div>';
+  const check = !kingHit ? '' : chess.turn() === c ? '<div class="status check">체크! 킹을 지키세요</div>' : helpOf(seat).danger ? '<div class="status check">킹이 위험해요!</div>' : '';
   const msgs = ui.msgs[seat].map(m => `<div class="msg ${m.kind}">${m.title ? `<span class="t">${m.title}</span>` : ''}${m.text}</div>`).join('');
   const clockHtml = game.clock.enabled ? `<div class="clock">${fmt(clockMs(c))}</div>` : '';
 
@@ -374,9 +385,33 @@ function renderPanel(seat) {
       <span class="turn-badge">${myTurn ? '내 차례예요' : c === 'w' ? '흰 말' : '검은 말'}</span>
       <span class="captured">${capHtml}</span>
     </div>
-    <div class="p-tools">${clockHtml}<button class="icon-btn" data-act="menu" aria-label="메뉴">☰</button></div>
+    <div class="p-tools">${clockHtml}${hintBtn(seat)}<button class="icon-btn" data-act="menu" aria-label="메뉴">☰</button></div>
     <div class="msg-area">${check}${msgs}</div>
     <div class="actions">${actionsHtml(seat)}</div>`;
+}
+
+// 힌트 버튼: 💡 남은 횟수
+const hintsLeft = seat => Math.max(0, (settings.hints[seat] || 0) - (game.hintsUsed?.[seat] || 0));
+function hintBtn(seat) {
+  if (!settings.hints[seat] || game.result) return '';
+  const ok = hintsLeft(seat) > 0 && chess.turn() === colorOf(seat) && !game.pending && !game.paused;
+  return `<button class="btn hint-btn" data-act="hint" ${ok ? '' : 'disabled'}>💡 힌트 ${hintsLeft(seat)}</button>`;
+}
+function giveHint(seat) {
+  if (hintsLeft(seat) <= 0 || chess.turn() !== colorOf(seat) || game.result) return;
+  const m = bestMove(chess);
+  if (!m) return;
+  game.hintsUsed[seat] = (game.hintsUsed[seat] || 0) + 1;
+  saveGame();
+  ui.hint = { seat, from: m.from, to: m.to };
+  ui.selected = null; ui.targets = [];
+  render();
+  sound('ping');
+  const name = PIECE_NAME[m.piece];
+  const text = m.captured === 'k' ? '상대 킹을 잡을 수 있어요! 잡으면 이겨요!'
+    : m.captured ? `${josa(name, '이가') === name + '이' ? name + '으로' : name + '로'} 상대 ${josa(PIECE_NAME[m.captured], '을를')} 잡아 보세요!`
+    : `${josa(name, '을를')} 초록 화살표 쪽으로 옮겨 보세요.`;
+  setMsg(seat, text, 'tip', `💡 힌트 (남은 힌트 ${hintsLeft(seat)}개)`, 15000);
 }
 
 function actionsHtml(seat) {
@@ -432,6 +467,7 @@ function onPanel(seat, e) {
   const c = colorOf(seat);
   switch (b.dataset.act) {
     case 'menu': openMenu(seat); break;
+    case 'hint': giveHint(seat); break;
     case 'undo':
     case 'draw':
       game.pending = { type: b.dataset.act, by: c }; stopClock(); saveGame(); render();
@@ -459,7 +495,7 @@ function acceptPending() {
   const n = lastColor === p.by ? 1 : 2;
   for (let i = 0; i < n && game.moves.length; i++) { chess.undo(); game.moves.pop(); }
   if (game.moves.length === 0) { game.clock.started = false; game.clock.running = false; }
-  ui.selected = null; ui.targets = [];
+  ui.selected = null; ui.targets = []; ui.hint = null;
   runClock(); saveGame(); render();
   sound('undo');
   setMsg(seatOf(p.by), '무르기를 했어요. 다시 두세요!', 'tip', '', 4000);
@@ -533,7 +569,7 @@ function doMove({ from, to, promotion }) {
     }
   }
   game.moves.push({ from: mv.from, to: mv.to, promotion: mv.promotion });
-  ui.selected = null; ui.targets = [];
+  ui.selected = null; ui.targets = []; ui.hint = null;
   ui.msgs = { bottom: [], top: [] };
   saveGame();
   render(mv);
@@ -560,12 +596,12 @@ function doMove({ from, to, promotion }) {
   }
   const myKing = findKing(mv.color);
   if (mv.captured !== 'k' && myKing && chess.isAttacked(myKing, opp(mv.color))) {
-    // 킹을 안 지키고 둔 경우: 경고만
+    // 킹을 안 지키고 둔 경우: '잡힐 위험 표시'를 켠 사람에게만 알려 준다
     const why = wasCheck ? '킹을 안 지켰어요!'
       : mv.piece === 'k' ? '킹이 상대 말이 노리는 칸으로 갔어요!'
       : '그 말이 비켜서 뒤에 있던 킹이 공격받게 됐어요!';
-    setMsg(mover, `${why} 상대가 킹을 잡을 수 있어요.`, 'warn', '⚠️ 킹이 위험해요', 9000);
-    setMsg(other(mover), '상대 킹을 잡을 수 있어요! 잡으면 이겨요.', 'tip', '👑 기회!', 9000);
+    if (helpOf(mover).danger) setMsg(mover, `${why} 상대가 킹을 잡을 수 있어요.`, 'warn', '⚠️ 킹이 위험해요', 9000);
+    if (helpOf(other(mover)).danger) setMsg(other(mover), '상대 킹을 잡을 수 있어요! 잡으면 이겨요.', 'tip', '👑 기회!', 9000);
   } else if (!chess.isCheckmate() && chess.inCheck()) {
     const checked = seatOf(chess.turn());
     setMsg(checked, '킹이 공격받고 있어요. 킹을 피하거나, 막거나, 공격하는 말을 잡는 게 좋아요. 안 지키면 상대가 킹을 잡을 수 있어요.', 'warn', '체크!', 9000);
@@ -862,7 +898,7 @@ const MIN_STEPS = [1, 3, 5, 10, 15, 20, 30, 45, 60];
 const INC_STEPS = [0, 2, 3, 5, 10];
 function openNewGame(seat) {
   const inProgress = game && !game.result && game.moves.length > 0;
-  let whiteSeat = game && game.moves.length > 0 ? other(game.whiteSeat) : (game?.whiteSeat ?? 'top');
+  let whiteSeat = 'top';   // 흰 말(먼저 두기)은 기본으로 서진이(오른쪽 판)
   const ck = structuredClone(settings.clock);
   const step = (arr, v, d) => arr[Math.max(0, Math.min(arr.length - 1, arr.indexOf(v) + d))] ?? arr[3];
   const draw = m => {
@@ -924,6 +960,8 @@ function openSettings(seat) {
           <input class="name-input" data-seat="${s}" maxlength="10" value="${esc(settings.names[s])}">
           <h3>${esc(nameOf(s))}에게 보여줄 도움</h3>
           ${HELP_ITEMS.map(([k, t, d]) => `<div class="toggle-row"><span>${t}<small>${d}</small></span><button class="switch ${settings.help[s][k] ? 'on' : ''}" data-act="help" data-seat="${s}" data-k="${k}"></button></div>`).join('')}
+          <div class="toggle-row"><span>💡 힌트<small>한 판에 쓸 수 있는 횟수</small></span>
+            <div class="seg">${[0, 3, 5, 10].map(n => `<button class="btn ${settings.hints[s] === n ? 'on' : ''}" data-act="hints" data-seat="${s}" data-n="${n}">${n || '끔'}</button>`).join('')}</div></div>
         </div>`).join('')}
       </div>
       <h3>테마</h3>
@@ -952,6 +990,7 @@ function openSettings(seat) {
       if (a === 'soundtest') { unlockAudio(); ['move', 'capture', 'check', 'win'].forEach((k, n) => setTimeout(() => sound(k), n * 900)); return; }
       if (a === 'sound') settings.sound = !settings.sound;
       if (a === 'coords') settings.coords = !settings.coords;
+      if (a === 'hints') settings.hints[b.dataset.seat] = +b.dataset.n;
       saveSettings(); render(); draw(m);
     },
   });

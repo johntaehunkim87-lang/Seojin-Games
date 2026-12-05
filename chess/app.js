@@ -1,5 +1,5 @@
 import { Chess, Move } from './vendor/chess.js';
-import { pieceSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js?v=13';
+import { pieceSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js?v=14';
 
 /* =========================================================
  * 저장
@@ -88,16 +88,15 @@ function newGameState({ whiteSeat, clock }) {
 }
 const saveGame = () => save(KEY.game, game);
 
-/* ---------- 체크일 때: 킹을 지키라고 강제하지 않는다 ----------
- * 체크를 받고 있으면 킹을 안 지키는 수도 둘 수 있다(경고만 한다). 그러면 상대가 킹을 잡을 수 있고, 킹을 잡으면 이긴다.
- * 체크가 아닐 때는 정식 규칙대로. chess.js 안쪽 함수(_moves, _makeMove)로 '킹이 공격받게 되는 수'까지 만든다. */
+/* ---------- 킹을 위험하게 만드는 수도 막지 않는다 ----------
+ * 체크를 안 막는 수, 핀 된 말을 옮기는 수, 킹을 공격받는 칸으로 옮기는 수도 둘 수 있다(경고만 한다).
+ * 그러면 상대가 킹을 잡을 수 있고, 킹을 잡으면 이긴다.
+ * chess.js 안쪽 함수(_moves, _makeMove)로 '킹이 공격받게 되는 수'까지 만든다. */
 function movesFrom(c, sq) {
-  if (!c.inCheck()) return c.moves({ square: sq, verbose: true });
   return c._moves({ legal: false, square: sq }).map(m => new Move(c, m));
 }
 function playMove(c, { from, to, promotion }) {
-  try { return c.move({ from, to, promotion }); } catch { /* 체크 중이면 아래에서 한 번 더 */ }
-  if (!c.inCheck()) return null;
+  try { return c.move({ from, to, promotion }); } catch { /* 킹이 위험해지는 수면 아래에서 */ }
   for (const m of c._moves({ legal: false, square: from })) {
     const pm = new Move(c, m);
     if (pm.to === to && (!m.promotion || m.promotion === promotion)) { c._makeMove(m); c._incPositionCount(); return pm; }
@@ -504,9 +503,7 @@ function select(seat, sq) {
   const h = helpOf(seat);
   if (!ui.targets.length && h.reasons) {
     const p = chess.get(sq);
-    let why = `이 ${PIECE_TOPIC[p.type]} 지금 갈 수 있는 칸이 없어요.`;
-    if (isPinned(sq)) why = `이 ${PIECE_SUBJ[p.type]} 움직이면 뒤에 있는 킹이 공격받게 돼요. 그래서 움직일 수 없어요.`;
-    setMsg(seat, why, 'warn', '움직일 수 없어요');
+    setMsg(seat, `이 ${PIECE_TOPIC[p.type]} 지금 갈 수 있는 칸이 없어요. 다른 말에 막혀 있어요.`, 'warn', '움직일 수 없어요');
   }
   if (h.special) {
     const shown = game.tipsShown[turn];
@@ -564,7 +561,10 @@ function doMove({ from, to, promotion }) {
   const myKing = findKing(mv.color);
   if (mv.captured !== 'k' && myKing && chess.isAttacked(myKing, opp(mv.color))) {
     // 킹을 안 지키고 둔 경우: 경고만
-    setMsg(mover, wasCheck ? '킹을 안 지켰어요! 상대가 킹을 잡을 수 있어요.' : '킹이 공격받는 자리예요! 상대가 킹을 잡을 수 있어요.', 'warn', '⚠️ 킹이 위험해요', 9000);
+    const why = wasCheck ? '킹을 안 지켰어요!'
+      : mv.piece === 'k' ? '킹이 상대 말이 노리는 칸으로 갔어요!'
+      : '그 말이 비켜서 뒤에 있던 킹이 공격받게 됐어요!';
+    setMsg(mover, `${why} 상대가 킹을 잡을 수 있어요.`, 'warn', '⚠️ 킹이 위험해요', 9000);
     setMsg(other(mover), '상대 킹을 잡을 수 있어요! 잡으면 이겨요.', 'tip', '👑 기회!', 9000);
   } else if (!chess.isCheckmate() && chess.inCheck()) {
     const checked = seatOf(chess.turn());
@@ -581,15 +581,6 @@ function doMove({ from, to, promotion }) {
 }
 
 /* ---------- 왜 안 되는지 설명 ---------- */
-function isPinned(sq) {
-  const p = chess.get(sq); if (!p || p.type === 'k') return false;
-  // 그 말을 없앤 판에서 킹이 공격받으면 핀
-  const c = new Chess();
-  try { c.load(chess.fen(), { skipValidation: true }); } catch { return false; }
-  c.remove(sq);
-  const k = findKingIn(c, p.color);
-  return !!k && c.isAttacked(k, opp(p.color)) && !chess.isAttacked(k, opp(p.color));
-}
 function findKingIn(c, color) {
   for (const rank of c.board()) for (const p of rank) if (p && p.type === 'k' && p.color === color) return p.square;
   return null;
@@ -648,10 +639,7 @@ function explainIllegal(from, to) {
     return `가는 길에 다른 말이 있어요. ${PIECE_TOPIC[p.type]} 다른 말을 뛰어넘을 수 없어요. (뛰어넘을 수 있는 건 나이트뿐이에요)`;
   if (!geom) return HOW[p.type];
 
-  // 모양은 맞는데 안 되는 수 → 킹이 위험해짐
-  if (p.type === 'k') return '그 칸은 상대 말이 노리고 있어요. 킹은 공격받는 칸으로 갈 수 없어요.';
-  if (chess.inCheck()) return '킹이 체크를 받고 있어요! 지금은 체크를 막는 수만 둘 수 있어요.';
-  return `${PIECE_SUBJ[p.type]} 그쪽으로 가면 뒤에 있는 킹이 공격받게 돼요. 킹을 위험하게 만드는 수는 둘 수 없어요.`;
+  return '지금은 그쪽으로 갈 수 없어요.';
 }
 function explainCastle(c, side) {
   const rights = chess.getCastlingRights(c);
@@ -763,7 +751,7 @@ function showEndBanner() {
     }
     if (reason === 'kingcapture') {
       big = winner === c ? '👑 킹을 잡았어요! 이겼어요!' : '킹을 잡혔어요! 아쉬워요 💪';
-      sub = winner === c ? '상대가 킹을 안 지켰어요.' : '체크일 때 킹을 지키지 않아서 잡혔어요. 다음엔 킹을 꼭 지켜요!';
+      sub = winner === c ? '상대가 킹을 안 지켰어요.' : '킹이 위험한 채로 둬서 잡혔어요. 다음엔 킹을 꼭 지켜요!';
     }
     addOverlay(seat, 'end', `<div class="banner ${reason === 'checkmate' || reason === 'kingcapture' ? 'mate' : ''}">
       <div class="big">${big}</div><div class="sub">${sub}</div>

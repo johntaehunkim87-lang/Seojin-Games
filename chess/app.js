@@ -1,5 +1,5 @@
-import { Chess } from './vendor/chess.js';
-import { pieceSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js?v=12';
+import { Chess, Move } from './vendor/chess.js';
+import { pieceSVG, PIECE_NAME, PIECE_TOPIC, PIECE_SUBJ, PIECE_VALUE } from './pieces.js?v=13';
 
 /* =========================================================
  * 저장
@@ -88,6 +88,29 @@ function newGameState({ whiteSeat, clock }) {
 }
 const saveGame = () => save(KEY.game, game);
 
+/* ---------- 체크일 때: 킹을 지키라고 강제하지 않는다 ----------
+ * 체크를 받고 있으면 킹을 안 지키는 수도 둘 수 있다(경고만 한다). 그러면 상대가 킹을 잡을 수 있고, 킹을 잡으면 이긴다.
+ * 체크가 아닐 때는 정식 규칙대로. chess.js 안쪽 함수(_moves, _makeMove)로 '킹이 공격받게 되는 수'까지 만든다. */
+function movesFrom(c, sq) {
+  if (!c.inCheck()) return c.moves({ square: sq, verbose: true });
+  return c._moves({ legal: false, square: sq }).map(m => new Move(c, m));
+}
+function playMove(c, { from, to, promotion }) {
+  try { return c.move({ from, to, promotion }); } catch { /* 체크 중이면 아래에서 한 번 더 */ }
+  if (!c.inCheck()) return null;
+  for (const m of c._moves({ legal: false, square: from })) {
+    const pm = new Move(c, m);
+    if (pm.to === to && (!m.promotion || m.promotion === promotion)) { c._makeMove(m); c._incPositionCount(); return pm; }
+  }
+  return null;
+}
+// 공격받고 있는 킹들의 칸 (킹을 안 지키고 두면 상대 차례에도 남아 있을 수 있다)
+function attackedKings(c = chess) {
+  const out = [];
+  for (const col of ['w', 'b']) { const k = findKingIn(c, col); if (k && c.isAttacked(k, opp(col))) out.push(k); }
+  return out;
+}
+
 function startNewGame(opts) {
   game = newGameState(opts);
   chess = new Chess();
@@ -108,7 +131,7 @@ function restore() {
   const g = load(KEY.game, null);
   if (!g || !Array.isArray(g.moves)) return false;
   const c = new Chess();
-  try { for (const m of g.moves) c.move(m); } catch { return false; }
+  for (const m of g.moves) if (!playMove(c, m)) return false;
   game = g; chess = c;
   game.tipsShown ??= { w: {}, b: {} };
   if (game.clock.running) { game.clock.running = false; game.paused = true; }
@@ -249,7 +272,7 @@ function renderBoard(seat, anim) {
   const last = lastMove();
   const targets = new Map();
   if (mover && ui.selected && help.moves) for (const m of ui.targets) targets.set(m.to, m);
-  const checkSq = chess.inCheck() ? findKing(chess.turn()) : null;
+  const checkSqs = game.result ? (chess.inCheck() ? [findKing(chess.turn())] : []) : attackedKings();
   const danger = !game.result && help.danger ? dangerSquares(colorOf(seat)) : new Set();
   const mi = game.result?.reason === 'checkmate' ? mateInfo() : null;
 
@@ -261,7 +284,7 @@ function renderBoard(seat, anim) {
     if (last && (last.from === sq || last.to === sq)) cls += ' last';
     if (mover && ui.selected === sq) cls += ' sel';
     if (t) cls += t.isCapture() ? ' target cap' : ' target';
-    if (sq === checkSq) cls += ' check';
+    if (checkSqs.includes(sq)) cls += ' check';
     if (danger.has(sq)) cls += ' danger';
     if (mi?.checkers.includes(sq)) cls += ' mater';
     el.className = cls;
@@ -340,7 +363,8 @@ function renderPanel(seat) {
   const caps = capturedBy(c);
   const adv = material(c) - material(opp(c));
   const capHtml = caps.map(t => pieceSVG(t, opp(c))).join('') + (adv > 0 ? `<span class="adv">+${adv}</span>` : '');
-  const check = !game.result && chess.inCheck() && chess.turn() === c ? '<div class="status check">체크! 킹을 지키세요</div>' : '';
+  const kingHit = !game.result && attackedKings().includes(findKing(c));
+  const check = !kingHit ? '' : chess.turn() === c ? '<div class="status check">체크! 킹을 지키세요</div>' : '<div class="status check">킹이 위험해요!</div>';
   const msgs = ui.msgs[seat].map(m => `<div class="msg ${m.kind}">${m.title ? `<span class="t">${m.title}</span>` : ''}${m.text}</div>`).join('');
   const clockHtml = game.clock.enabled ? `<div class="clock">${fmt(clockMs(c))}</div>` : '';
 
@@ -474,15 +498,14 @@ function onSquare(seat, sq, el) {
 function select(seat, sq) {
   const turn = chess.turn();
   ui.selected = sq;
-  ui.targets = chess.moves({ square: sq, verbose: true });
+  ui.targets = movesFrom(chess, sq);
   render();
   sound('select');
   const h = helpOf(seat);
   if (!ui.targets.length && h.reasons) {
     const p = chess.get(sq);
     let why = `이 ${PIECE_TOPIC[p.type]} 지금 갈 수 있는 칸이 없어요.`;
-    if (chess.inCheck() && p.type !== 'k') why = '킹이 체크를 받고 있어요! 이 말로는 체크를 막을 수 없어요. 킹을 피하거나 다른 말로 막아 보세요.';
-    else if (isPinned(sq)) why = `이 ${PIECE_SUBJ[p.type]} 움직이면 뒤에 있는 킹이 공격받게 돼요. 그래서 움직일 수 없어요.`;
+    if (isPinned(sq)) why = `이 ${PIECE_SUBJ[p.type]} 움직이면 뒤에 있는 킹이 공격받게 돼요. 그래서 움직일 수 없어요.`;
     setMsg(seat, why, 'warn', '움직일 수 없어요');
   }
   if (h.special) {
@@ -498,8 +521,9 @@ function select(seat, sq) {
 }
 
 function doMove({ from, to, promotion }) {
-  let mv;
-  try { mv = chess.move({ from, to, promotion }); } catch { return; }
+  const wasCheck = chess.inCheck();
+  const mv = playMove(chess, { from, to, promotion });
+  if (!mv) return;
   const ck = game.clock;
   if (ck.enabled) {
     if (ck.started) {
@@ -537,13 +561,19 @@ function doMove({ from, to, promotion }) {
     else if (mv.isPromotion())
       setMsg(s, `${who}폰이 끝까지 가서 ${PIECE_SUBJ[mv.promotion]} 되었어요.`, 'tip', '프로모션!');
   }
-  if (!chess.isCheckmate() && chess.inCheck()) {
+  const myKing = findKing(mv.color);
+  if (mv.captured !== 'k' && myKing && chess.isAttacked(myKing, opp(mv.color))) {
+    // 킹을 안 지키고 둔 경우: 경고만
+    setMsg(mover, wasCheck ? '킹을 안 지켰어요! 상대가 킹을 잡을 수 있어요.' : '킹이 공격받는 자리예요! 상대가 킹을 잡을 수 있어요.', 'warn', '⚠️ 킹이 위험해요', 9000);
+    setMsg(other(mover), '상대 킹을 잡을 수 있어요! 잡으면 이겨요.', 'tip', '👑 기회!', 9000);
+  } else if (!chess.isCheckmate() && chess.inCheck()) {
     const checked = seatOf(chess.turn());
-    if (helpOf(checked).reasons) setMsg(checked, '킹이 공격받고 있어요. 킹을 피하거나, 막거나, 공격하는 말을 잡아야 해요.', 'warn', '체크!', 9000);
+    setMsg(checked, '킹이 공격받고 있어요. 킹을 피하거나, 막거나, 공격하는 말을 잡는 게 좋아요. 안 지키면 상대가 킹을 잡을 수 있어요.', 'warn', '체크!', 9000);
   }
 
   // 게임 끝?
-  if (chess.isCheckmate()) endGame(mv.color, 'checkmate');
+  if (mv.captured === 'k') endGame(mv.color, 'kingcapture');
+  else if (chess.isCheckmate()) endGame(mv.color, 'checkmate');
   else if (chess.isStalemate()) endGame(null, 'stalemate');
   else if (chess.isInsufficientMaterial()) endGame(null, 'insufficient');
   else if (chess.isThreefoldRepetition()) endGame(null, 'threefold');
@@ -648,6 +678,7 @@ const REASON = {
   threefold: '같은 배치가 세 번 나와서 무승부',
   fifty: '50수 동안 잡기도 폰 이동도 없어서 무승부',
   agreement: '서로 합의한 무승부',
+  kingcapture: '킹을 잡았어요!',
 };
 
 function endGame(winner, reason, loserColor) {
@@ -674,10 +705,10 @@ function endGame(winner, reason, loserColor) {
   save(KEY.stats, stats);
 
   render();
-  if (reason === 'checkmate') { sound('mate'); showMateText(); setTimeout(confetti, 900); }
+  if (reason === 'checkmate' || reason === 'kingcapture') { sound('mate'); showMateText(reason === 'kingcapture' ? '킹을 잡았다!' : '체크메이트!'); setTimeout(confetti, 900); }
   else if (winner) sound('win');
   else sound('draw');
-  setTimeout(showEndBanner, reason === 'checkmate' ? 2600 : 200);
+  setTimeout(showEndBanner, reason === 'checkmate' || reason === 'kingcapture' ? 2600 : 200);
 }
 
 function mateInfo() {
@@ -692,11 +723,11 @@ function mateExplain() {
   return `${PIECE_SUBJ[t]} 킹을 공격하고 있는데, 킹이 도망갈 칸도 없고 막거나 잡을 수도 없어요!`;
 }
 const MATE_EMOJI = { toilet: ' 🚽', space: ' 🚀' };
-function showMateText() {
+function showMateText(text) {
   for (const s of SEATS) {
     const d = document.createElement('div');
     d.className = 'mate-text';
-    d.innerHTML = `<div class="mt">체크메이트!${MATE_EMOJI[settings.theme] ?? ''}</div>`;
+    d.innerHTML = `<div class="mt">${text}${MATE_EMOJI[settings.theme] ?? ''}</div>`;
     view[s].fx.appendChild(d);
     setTimeout(() => d.remove(), 2600);
   }
@@ -730,7 +761,11 @@ function showEndBanner() {
       big = winner === c ? '🏆 체크메이트! 이겼어요!' : '체크메이트! 아쉬워요 💪';
       sub = `${esc(josa(nameOf(seatOf(winner)), '이가'))} 이겼어요.<br>${mateExplain()}`;
     }
-    addOverlay(seat, 'end', `<div class="banner ${reason === 'checkmate' ? 'mate' : ''}">
+    if (reason === 'kingcapture') {
+      big = winner === c ? '👑 킹을 잡았어요! 이겼어요!' : '킹을 잡혔어요! 아쉬워요 💪';
+      sub = winner === c ? '상대가 킹을 안 지켰어요.' : '체크일 때 킹을 지키지 않아서 잡혔어요. 다음엔 킹을 꼭 지켜요!';
+    }
+    addOverlay(seat, 'end', `<div class="banner ${reason === 'checkmate' || reason === 'kingcapture' ? 'mate' : ''}">
       <div class="big">${big}</div><div class="sub">${sub}</div>
       <div class="row">
         <button class="btn primary" data-act="new">새 게임</button>
@@ -989,11 +1024,11 @@ function openReplay(seat, g) {
   const c = new Chess();
   const steps = [{ fen: c.fen(), last: null }];   // 각 수 이후의 판
   const sans = [];
-  for (const m of g.moves) { const mv = c.move(m); sans.push(mv.san); steps.push({ fen: c.fen(), last: mv }); }
+  for (const m of g.moves) { const mv = playMove(c, m); if (!mv) break; sans.push(mv.san); steps.push({ fen: c.fen(), last: mv }); }
   let i = steps.length - 1;
   let whiteBottom = true;
   const draw = m => {
-    const b = new Chess(steps[i].fen);
+    const b = new Chess(steps[i].fen, { skipValidation: true });
     const last = steps[i].last;
     let sq = '';
     for (let row = 0; row < 8; row++) for (let col = 0; col < 8; col++) {
